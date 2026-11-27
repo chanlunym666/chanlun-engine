@@ -1,8 +1,8 @@
 # Chanlun Engine（缠论指标引擎）
 
-> **English:** Chanlun Engine is a Rust implementation of Chanlun (缠论) technical analysis. It builds a five-level recursive structure — fractals, strokes, segments, major segments and superior segments — with three independent channel sets, major-segment centers and structure markers, and ships as ready-to-use DLL plugins for Tongdaxin (TDX, 64-bit) and MetaTrader 4 (32-bit). All computation runs locally without network access. MIT licensed.
+> **English:** Chanlun Engine is a Chanlun structure-recognition engine built as a reproducible, testable and extensible engineering implementation — not a literal translation of the original lessons. I have installed and tested the mainstream open-source Chanlun tools; if they had been good enough, I would not have written my own. Some stop at strokes, segments and stroke-level centers, with centers running together instead of being properly separated; some cannot even handle fractal inclusion correctly; some are too heavy for batch cloud monitoring. This engine does five-level recursion (fractals, strokes, segments, major segments, superior segments), three independent channel sets, major-segment centers and auto-marked trading points, with main-chart markers and buy-point screening at the recursive level in one package — fast enough for large-scale screening without losing accuracy. Ready-to-use DLL plugins for Tongdaxin (TDX, 64-bit) and MetaTrader 4 (32-bit). Fully open source under MIT; all computation runs locally.
 
-**Chanlun Engine（缠论指标引擎）** 是用 **Rust 从零实现**的缠论技术分析引擎，提供**通达信（TDX）**与 **MT4** 双平台 DLL 插件，复制即用。五级递归结构 · 三级独立轨道 · 大段中枢 · 买卖点自动标注 · 全市场选股。
+**Chanlun Engine（缠论指标引擎）**：主图 + 选股一体 · 通达信（64 位）/ MT4（32 位）开箱适配 · MIT 全量开源。集主图 五级递归结构 · 三级独立轨道 · 大段中枢 · 买卖点自动标注 + 递归本级买点选股。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.99.1-dea584?logo=rust)](https://www.rust-lang.org/)
@@ -14,17 +14,15 @@
 
 ## 效果展示
 
-**五级递归结构 + 三级轨道 + 大段中枢**：分型 → 笔 → 线段 → 大段 → 高级段逐级递归，轨道跟随价格移动、永不穿越K线。
+**五级递归结构 + 三级轨道 + 大段中枢、买卖点**：分型 → 笔 → 线段 → 大段 → 高级段逐级递归。
 
 ![全买卖点标注](docs/images/markers-full.png)
-
-**买卖点自动标注**：大段级与高级段级的二买/二卖、三买/三卖、2+N 买/卖、一买/一卖，全部由结构自动判定。
 
 ![30分钟多头趋势](docs/images/trend-30m.png)
 
 ## 项目简介
 
-Chanlun Engine（缠论指标引擎）是一套用 Rust 从零实现的缠论技术分析引擎，将缠论的**五级递归结构**完整落地为可运行的指标，并打包为通达信（TDX）与 MT4 双平台的 DLL 插件，复制即用。
+Chanlun Engine（缠论指标引擎）是一套以缠论核心理论为基础、遵循底层规律性思维逻辑实现的结构识别引擎。它不是"原文逐字翻译"式指标，而是在缠论核心逻辑下做**可复现、可检验、可扩展的工程化实现**。五级递归结构 · 三级独立轨道 · 大段中枢 · 买卖点自动标注 · 全市场选股。
 
 **核心能力：**
 
@@ -58,6 +56,8 @@ Chanlun Engine（缠论指标引擎）是一套用 Rust 从零实现的缠论技
 
 不信邪，就自己搞呗。
 
+市面上主流的缠论开源实现我都装过、测过。要是够用，我也没必要自己写。要么只做到笔 + 线段 + 笔中枢，中枢不隔离切分、连成一片；要么分型包含关系都处理不明白；要么太笨重，挂不上云端大批量监控。我要的是榨干每个性能节点，仍要及时准确地筛出信号。
+
 开源，是为了致敬缠师的思想格局。
 
 ## 理论来源与作者
@@ -65,6 +65,14 @@ Chanlun Engine（缠论指标引擎）是一套用 Rust 从零实现的缠论技
 - 缠论理论来源于《缠论108课》；
 - 三级轨道的理论来源为李晓军老师——三级轨道大有用处，不会的可以多看看李晓军老师的公开课；
 - 所有算法均为作者独立开发，前后历时一年。
+
+### 作者与设计先验
+
+作者缠论实战十年："不实事求是，交易生命早就结束。" 算法设计、规则迭代与回测优化来自长期实战与对缠论底层逻辑的持续研究。但代码实现必须对笔、线段、中枢做工程化定义，先验再强也不能替代样本外检验——**资深缠友打造是信任起点，不是免检证书**。
+
+### 验证边界
+
+回测的目标是让规则在定义口径下自洽、在边界条件下稳健，而不是拟合出一段漂亮曲线。它能证明"这套口径在历史上自洽且稳定"，不能证明"这套口径是缠论底层规律的唯一正确表达"。
 
 ## 功能
 
@@ -93,19 +101,20 @@ chanlun_kaiyuan/
 │   ├── formulas/     #   通达信主图公式 + 二三买选股公式 + 手机端缠论笔纯公式 (导入公式管理器即可)
 │   └── build_deploy.ps1
 ├── mt4_dll/          # MT4 32 位 DLL (slzs_chanlun_mt4.dll)
-│   ├── src/          #   FFI 层: 12 个导出函数
+│   ├── src/          #   FFI 层: 15 个导出函数
 │   ├── mql4/         #   chanlun.mq4 指标源码
 │   └── build_deploy.ps1 / verify_all.ps1
 ├── dist/             # 编译好的成品 DLL（即装即用）
 │   ├── tdx/          #   slzs_chanlun.dll（64 位）
 │   └── mt4/          #   slzs_chanlun_mt4.dll（32 位）
+├── docs/             # 工具与版本清单 + 项目介绍文章 + 效果配图
 ├── 傻瓜式使用说明书.md
 └── LICENSE
 ```
 
 ## 构建要求
 
-- Rust 工具链（`rust-toolchain.toml` 已锁定版本）
+- Rust 工具链：stable **1.99.1**（本仓库的构建基准版本）
 - 通达信 DLL：64 位，默认 `x86_64-pc-windows-msvc`
 - MT4 DLL：32 位，需要 `i686-pc-windows-msvc` target：
 
@@ -113,11 +122,13 @@ chanlun_kaiyuan/
 rustup target add i686-pc-windows-msvc
 ```
 
+完整工具链清单（含 MSVC 工具集、Windows SDK、VC++ 运行库等版本号）见 **[工具与版本清单](docs/工具与版本清单.md)**。
+
 ## 构建与测试
 
 ```bash
-# 算法库测试
-cd chanlun && cargo test
+# 算法库测试（必须带 guidao 特性，轨道与买卖点代码在其后）
+cd chanlun && cargo test --features guidao
 
 # 通达信 DLL
 cd tdx_dll && cargo build --release          # 64 位
@@ -183,22 +194,18 @@ powershell -File mt4_dll\verify_all.ps1
 | 导出函数 | 含义 |
 |----------|------|
 | chanlun_init | 初始化管线 |
+| chanlun_set_cases | 设置笔/层 Case 参数（参数变化时重建管线） |
 | chanlun_get_strokes / get_segments / get_bigsegments | 笔 / 线段 / 大段 |
 | chanlun_get_stroke_bands / get_segment_bands / get_bigseg_bands | 三级轨道（笔/线段/大段，各一套上下轨） |
 | chanlun_get_superior_segments | 高级段 |
-| chanlun_markers_compute / markers_get | 二买二卖三买三卖 |
+| chanlun_markers_compute / markers_get | 大段级二买二卖三买三卖 |
+| chanlun_superior_markers_compute / superior_markers_get | 高级段级买卖点 |
 | chanlun_zhongshus_compute / zhongshus_get | 大段中枢 |
 
 ## 自定义
 
 - **Case3/Case4（全参数可调）**：DLL/公式默认 笔=0 层=0（全部规则启用）。想关闭部分规则的朋友，通达信在公式里改 笔/层 变量（0全开/3关case3/4关case4/5关case34），MT4 在指标参数窗口改 ChanlunStrokeCases/ChanlunLevelCases。
 - **中枢数量**：「反向大段重叠」口径，高级段内的全部中枢都会画出。
-
-## 常见问题
-
-**Q：作者学缠论多久了？**
-
-10 年整。
 
 ## 测试
 
