@@ -2,7 +2,7 @@
 
 > **English:** Chanlun Engine is a Chanlun structure-recognition engine built as a reproducible, testable and extensible engineering implementation — not a literal translation of the original lessons. I have installed and tested the mainstream open-source Chanlun tools; if they had been good enough, I would not have written my own. Some stop at strokes, segments and stroke-level centers, with centers running together instead of being properly separated; some cannot even handle fractal inclusion correctly; some are too heavy for batch cloud monitoring. This engine does five-level recursion (fractals, strokes, segments, major segments, superior segments), three independent channel sets, major-segment centers and auto-marked trading points, with main-chart markers and buy-point screening at the recursive level in one package — fast enough for large-scale screening without losing accuracy. Ready-to-use DLL plugins for Tongdaxin (TDX, 64-bit) and MetaTrader 4 (32-bit). Fully open source under MIT; all computation runs locally.
 
-**Chanlun Engine（缠论指标引擎）**：主图 + 选股一体 · 通达信（64 位）/ MT4（32 位）开箱适配 · MIT 全量开源。集主图 五级递归结构 · 三级独立轨道 · 大段中枢 · 买卖点自动标注 + 递归本级买点选股。
+**Chanlun Engine（缠论指标引擎）**：主图 + 选股一体 · 通达信（64 位）/ MT4（32 位）开箱适配 ·  全量开源。 五级递归结构 · 买卖点自动标注 + 递归本级买点选股。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.99.1-dea584?logo=rust)](https://www.rust-lang.org/)
