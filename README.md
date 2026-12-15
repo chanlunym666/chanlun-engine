@@ -1,6 +1,6 @@
 # Chanlun Engine（缠论指标引擎）
 
-> **English:** Chanlun Engine is a Chanlun structure-recognition engine built as a reproducible, testable and extensible engineering implementation — not a literal translation of the original lessons. I have installed and tested the mainstream open-source Chanlun tools; if they had been good enough, I would not have written my own. Some stop at strokes, segments and stroke-level centers, with centers running together instead of being properly separated; some cannot even handle fractal inclusion correctly; some are too heavy for batch cloud monitoring. This engine does five-level recursion (fractals, strokes, segments, major segments, superior segments), three independent channel sets, major-segment centers and auto-marked trading points, with main-chart markers and buy-point screening at the recursive level in one package — fast enough for large-scale screening without losing accuracy. Ready-to-use DLL plugins for Tongdaxin (TDX, 64-bit) and MetaTrader 4 (32-bit). Fully open source under MIT; all computation runs locally.
+> **English:** Chanlun Engine is a Chanlun structure-recognition engine built as a reproducible, testable and extensible engineering implementation — not a literal translation of the original lessons. I have installed and tested the mainstream open-source Chanlun tools; if they had been good enough, I would not have written my own. Some stop at strokes, segments and stroke-level centers, with centers running together instead of being properly separated; some cannot even handle fractal inclusion correctly; some are too heavy for batch cloud monitoring. This engine does five-level recursion (fractals, strokes, segments, major segments, superior segments), channel lines derived from the "三被一破、三不破一、1.618、V反" features for trend tracking and trailing stops, centers and auto-marked trading points, with main-chart markers and buy-point screening at the recursive level in one package — fast enough for large-scale screening without losing accuracy. Ready-to-use DLL plugins for Tongdaxin (TDX, 64-bit) and MetaTrader 4 (32-bit). Fully open source under MIT; all computation runs locally.
 
 **Chanlun Engine（缠论指标引擎）**：主图 + 选股一体 · 通达信（64 位）/ MT4（32 位）开箱适配 ·  全量开源。 五级递归结构 · 买卖点自动标注 + 递归本级买点选股。
 
@@ -27,10 +27,10 @@ Chanlun Engine（缠论指标引擎）是一套以缠论核心理论为基础、
 **核心能力：**
 
 - **五级递归结构**：分型 → 笔 → 线段 → 大段 → 高级段。每一级都由下一级构成（笔组成线段、线段组成大段、大段组成高级段），逐级递归、层层确认，把缠论的级别体系完整呈现。
-- **三级独立轨道**：笔、线段、大段各有一套独立的上/下轨道，分别刻画对应级别的走势运行区间，轨道跟随价格移动、永不穿越K线。
-- **大段中枢**：自动识别大段重叠区间，标注中枢上沿 ZG / 下沿 ZD / 起止位置，中枢是走势确认与买卖点判断的枢纽。
+- **三级轨道**：以缠论结构为基础，进而提取"三被一破、三不破一、1.618、V反"等特征作为轨道线，可用于笔、线段和大段走势的方向追踪和移动止损。
+- **中枢**：自动识别段重叠区间，标注中枢上沿 ZG / 下沿 ZD / 起止位置，中枢是确认与买卖点判断的枢纽。
 - **买卖点标记**：大段级与高级段级买卖点直接在图上标注（二买/二卖/三买/三卖/2+N 买/卖/一买/一卖），全部由结构自动判定，不依赖任何外部数据。
-- **二三买选股公式**：通达信条件选股扩展，一键全市场扫描二买、三买信号。全市场 5220 只 × 30 分钟周期 × 5 天窗口 × 三级（笔、线段、大段）端到端约 13 秒（实测 12.52 秒）；换 5 分钟周期（平均约 15000 根K线、一天窗口）约 36 秒（测试平台 i7-9700F / 8核 / 16GB / 通达信64位）。
+- **二三买选股**：通达信条件选股扩展，一键全市场扫描二买、三买信号。全市场 5220 只 × 30 分钟周期 × 5 天窗口 × 三级（笔、线段、大段）端到端约 13 秒（实测 12.52 秒）；换 5 分钟周期（平均约 15000 根K线、一天窗口）约 36 秒（测试平台 i7-9700F / 8核 / 16GB / 通达信64位）。
 - **手机端纯公式版**：只用手机通达信也能看笔——导入公式即画上下笔（近似实现，细节不如 DLL 版；见 `tdx_dll\formulas\通达信手机端-缠论笔.txt`）。
 
 **设计原则：**
@@ -63,8 +63,8 @@ Chanlun Engine（缠论指标引擎）是一套以缠论核心理论为基础、
 
 ## 理论来源与作者
 
-- 缠论理论来源于《缠论108课》；
-- 三级轨道的理论来源为李晓军老师——三级轨道大有用处，不会的可以多看看李晓军老师的公开课；
+- 缠论理论来源于缠中说禅的《缠论108课》；
+- 三级轨道的理论来源为李晓军的抖音公开课；
 - 所有算法均为作者独立开发，前后历时一年。
 
 ### 作者与设计先验

@@ -1779,7 +1779,7 @@ pub fn detect_superior_cf_buy_markers_stop(
         }
         // C = 锚点后首个向上高级段终点 (high)
         let Some((_, c_price)) = up_sups.iter().find(|(b, _)| *b > dbe).copied() else { continue; };
-        if c_price > f_price {
+        if c_price >= f_price {
             markers.push(guidao::SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: true, order: 1 });
             // 高2+N 序列延伸 (对齐大段版): 参考高点 = min(U1, U2) 固定;
             // 新向下高高级段终点 bar 为界; 满足 min(U1,U2) > X > 锚点价 → 依次标记 高2+2, 高2+3, ...
@@ -1837,7 +1837,7 @@ pub fn detect_superior_cf_buy_markers_stop(
                 }
                 // C = 锚点后首个向上高级段终点 (high)
                 let Some((_, c_price)) = up_sups.iter().find(|(b, _)| *b > dbe).copied() else { continue; };
-                if c_price > f_price {
+                if c_price >= f_price {
                     markers.push(guidao::SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: true, order: 1 });
                     // 高2+N 序列延伸 (与现有一致): 参考高点 = min(U1, U2) 固定; 边界 = 第一个向下高高级段终点
                     let second_up = up_sups.iter().filter(|(b, _)| *b > dbe).nth(1);
@@ -1903,7 +1903,7 @@ pub fn detect_superior_cf_buy_markers_stop(
                         // C = 锚点后首个向上高级段终点 (high)
                         let c = up_sups.iter().find(|(b, _)| *b > dbe).copied();
                         if let Some((_, c_price)) = c {
-                            if c_price > f_price {
+                            if c_price >= f_price {
                                 markers.push(guidao::SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: true, order: 1 });
                                 // 高2+N 序列延伸 (与现有一致): 参考高点 = min(U1, U2) 固定; 边界 = 第一个向下高高级段终点
                                 let second_up = up_sups.iter().filter(|(b, _)| *b > dbe).nth(1);
@@ -1998,7 +1998,7 @@ pub fn detect_superior_cf_sell_markers_stop(
         }
         // C = 锚点后首个向下高级段终点 (low)
         let Some((_, c_price)) = down_sups.iter().find(|(b, _)| *b > dbe).copied() else { continue; };
-        if c_price < f_price {
+        if c_price <= f_price {
             markers.push(guidao::SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: false, order: 1 });
             // 高2+N 序列延伸 (镜像): 参考低点 = max(C', C'+1) 固定;
             // 新向上高高级段终点 bar 为界; 满足 max(C',C'+1) < X < 锚点价 → 依次标记 高2+2, 高2+3, ...
@@ -2055,7 +2055,7 @@ pub fn detect_superior_cf_sell_markers_stop(
                 }
                 // C = 锚点后首个向下高级段终点 (low)
                 let Some((_, c_price)) = down_sups.iter().find(|(b, _)| *b > dbe).copied() else { continue; };
-                if c_price < f_price {
+                if c_price <= f_price {
                     markers.push(guidao::SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: false, order: 1 });
                     // 高2+N 序列延伸 (镜像): 参考低点 = max(C', C'+1) 固定; 边界 = 第一个向上高高级段终点
                     let second_down = down_sups.iter().filter(|(b, _)| *b > dbe).nth(1);
@@ -2119,7 +2119,7 @@ pub fn detect_superior_cf_sell_markers_stop(
                         // C = 锚点后首个向下高级段终点 (low)
                         let c = down_sups.iter().find(|(b, _)| *b > dbe).copied();
                         if let Some((_, c_price)) = c {
-                            if c_price < f_price {
+                            if c_price <= f_price {
                                 markers.push(guidao::SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: false, order: 1 });
                                 // 高2+N 序列延伸 (镜像, 与现有一致): 参考低点 = max(C', C'+1) 固定; 边界 = 第一个向上高高级段终点
                                 let second_down = down_sups.iter().filter(|(b, _)| *b > dbe).nth(1);

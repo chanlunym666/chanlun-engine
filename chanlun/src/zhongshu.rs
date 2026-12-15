@@ -2,6 +2,52 @@
 
 use crate::Stroke;
 
+/// 单个线段解析出的价格区间与时间范围 (线段中枢专用)
+#[derive(Clone, Copy)]
+struct SegRange {
+    low: f64,
+    high: f64,
+    start_bar: usize,
+    end_bar: usize,
+}
+
+/// 解析线段价格区间: 区间 = 线段两端点价的极值, 时间 = 首笔起点 bar → 末笔终点 bar。
+fn resolve_seg_range(seg: (usize, usize, bool), strokes: &[Stroke]) -> Option<SegRange> {
+    let (st_start, st_end, _) = seg;
+    if st_start > st_end || st_end >= strokes.len() { return None; }
+    let s = strokes.get(st_start)?;
+    let e = strokes.get(st_end)?;
+    Some(SegRange {
+        low: s.start_price.min(e.end_price),
+        high: s.start_price.max(e.end_price),
+        start_bar: s.start_bar,
+        end_bar: e.end_bar,
+    })
+}
+
+/// 解析笔的价格区间 (笔中枢专用), 层级再降一级。
+fn resolve_stroke_range(stroke: &Stroke) -> SegRange {
+    SegRange {
+        low: stroke.start_price.min(stroke.end_price),
+        high: stroke.start_price.max(stroke.end_price),
+        start_bar: stroke.start_bar,
+        end_bar: stroke.end_bar,
+    }
+}
+
+/// 笔中枢: 宿主 = 线段, 部件 = 笔。
+#[derive(Debug, Clone)]
+pub struct StrokeZhongShu {
+    pub seg_idx: usize,
+    pub start_bar: usize,
+    pub end_bar: usize,
+    pub zg: f64,
+    pub zd: f64,
+    pub gg: f64,
+    pub dd: f64,
+}
+
+
 #[derive(Debug, Clone)]
 pub struct BigSegmentZhongShu {
 
@@ -45,6 +91,579 @@ fn resolve_bigseg_range(
         start_bar: s.start_bar,
         end_bar: e.end_bar,
     })
+}
+
+
+pub fn detect_seg_zhongshus(
+    big_segments: &[(usize, usize, bool)],
+    segments: &[(usize, usize, bool)],
+    strokes: &[Stroke],
+) -> Vec<SegmentZhongShu> {
+    let mut out: Vec<SegmentZhongShu> = Vec::new();
+    for (big_idx, &(seg_start, seg_end, big_up)) in big_segments.iter().enumerate() {
+        if seg_end < seg_start + 2 || seg_end >= segments.len() {
+            log::debug!("[zs-seg] big#{} 线段[{}..{}] up={} SKIP: 内部线段数<3 无反向段结构", big_idx, seg_start, seg_end, big_up);
+            continue;
+        }
+        // 位置2 = 第一个反向段
+        let Some(b1) = resolve_seg_range(segments[seg_start + 1], strokes) else {
+            log::debug!("[zs-seg] big#{} 线段[{}..{}] up={} SKIP: 位置2 段解析失败", big_idx, seg_start, seg_end, big_up);
+            continue;
+        };
+        // 单反向段中枢: 区间 = 位置2 段高低点 (3 线段, 或判定对不重叠时退化)
+        let single_reverse = |end_bar: usize| SegmentZhongShu {
+            big_idx,
+            start_bar: b1.start_bar,
+            end_bar,
+            zg: b1.high,
+            zd: b1.low,
+            gg: b1.high,
+            dd: b1.low,
+        };
+        if seg_end == seg_start + 2 {
+            let zs = single_reverse(b1.end_bar);
+            log::debug!("[zs-seg] big#{} 线段[{}..{}] up={} 单反向段中枢 [{}..{}] zg={:.3} zd={:.3}", big_idx, seg_start, seg_end, big_up, zs.start_bar, zs.end_bar, zs.zg, zs.zd);
+            out.push(zs);
+            continue;
+        }
+        // 判定对: 位置4 (seg_start+3), 与位置2 同向段
+        let Some(b2) = resolve_seg_range(segments[seg_start + 3], strokes) else {
+            log::debug!("[zs-seg] big#{} 线段[{}..{}] up={} SKIP: 位置4 段解析失败", big_idx, seg_start, seg_end, big_up);
+            continue;
+        };
+        // 重叠确认: zd < zg 才构成重叠中枢
+        let zd = b1.low.max(b2.low);
+        let zg = b1.high.min(b2.high);
+        if zd >= zg {
+            // 不重叠: 退化为第一个反向段自身 (与大段中枢同规则)
+            let zs = single_reverse(b1.end_bar);
+            log::debug!("[zs-seg] big#{} 线段[{}..{}] up={} 判定对不重叠 zd={:.3}>=zg={:.3} → 退化单反向段中枢 [{}..{}] zg={:.3} zd={:.3}", big_idx, seg_start, seg_end, big_up, zd, zg, zs.start_bar, zs.end_bar, zs.zg, zs.zd);
+            out.push(zs);
+            continue;
+        }
+        // 中枢成立: 区间 [zd, zg] 锁定; 参与段 = 位置2..位置4 (含中间段位置3)
+        let mut end_bar = b2.end_bar;
+        let mut gg = b1.high.max(b2.high);
+        let mut dd = b1.low.min(b2.low);
+        if let Some(bm) = resolve_seg_range(segments[seg_start + 2], strokes) {
+            gg = gg.max(bm.high);
+            dd = dd.min(bm.low);
+        }
+        // 延伸: 位置5起, 与 [zd, zg] 重叠 (low <= zg && high >= zd, 恰好相等也延伸),
+        // 首次不重叠 (离开区间) 即停止, 离开后即使跌回也不恢复。
+        // 终点只推进到"与判定对同向"的段 (segments[j].2 != big_up)
+        let mut j = seg_start + 4;
+        while j <= seg_end {
+            let Some(br) = resolve_seg_range(segments[j], strokes) else {
+                break;
+            };
+            if br.low <= zg && br.high >= zd {
+                if segments[j].2 != big_up {
+                    end_bar = br.end_bar;
+                }
+                gg = gg.max(br.high);
+                dd = dd.min(br.low);
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        // 每个大段只统计第一个中枢
+        out.push(SegmentZhongShu {
+            big_idx,
+            start_bar: b1.start_bar,
+            end_bar,
+            zg,
+            zd,
+            gg,
+            dd,
+        });
+        log::debug!("[zs-seg] big#{} 线段[{}..{}] up={} 重叠中枢 [{}..{}] zg={:.3} zd={:.3} gg={:.3} dd={:.3}", big_idx, seg_start, seg_end, big_up, b1.start_bar, end_bar, zg, zd, gg, dd);
+    }
+    out
+}
+
+pub fn detect_seg_zhongshus_by_overlap(
+    big_segments: &[(usize, usize, bool)],
+    segments: &[(usize, usize, bool)],
+    strokes: &[Stroke],
+) -> Vec<SegmentZhongShu> {
+    let mut out: Vec<SegmentZhongShu> = Vec::new();
+    for (big_idx, &(seg_start, seg_end, big_up)) in big_segments.iter().enumerate() {
+        if seg_end >= segments.len() {
+            continue;
+        }
+        // 本大段内的反向线段 (与宿主动向相反者; 同向线段不参与)
+        let mut revs: Vec<SegRange> = Vec::new();
+        for j in seg_start..=seg_end {
+            if segments[j].2 == big_up {
+                continue;
+            }
+            if let Some(r) = resolve_seg_range(segments[j], strokes) {
+                revs.push(r);
+            }
+        }
+        let mk = |r: &SegRange| SegmentZhongShu {
+            big_idx,
+            start_bar: r.start_bar,
+            end_bar: r.end_bar,
+            zg: r.high,
+            zd: r.low,
+            gg: r.high,
+            dd: r.low,
+        };
+        let mut i = 0usize;
+        while i < revs.len() {
+            let r1 = revs[i];
+            if i + 1 >= revs.len() {
+                out.push(mk(&r1));
+                break;
+            }
+            let r2 = revs[i + 1];
+            let zd = r1.low.max(r2.low);
+            let zg = r1.high.min(r2.high);
+            if zd >= zg {
+                // 不重叠 → 第一条自身即类中枢 (不延伸); 继续往后找下一个中枢
+                out.push(mk(&r1));
+                i += 1;
+                continue;
+            }
+            // 中枢成立: 左边界 = 第一条满足条件的反向线段起始 bar
+            let start_bar = r1.start_bar;
+            let mut end_bar = r2.end_bar;
+            let mut gg = r1.high.max(r2.high);
+            let mut dd = r1.low.min(r2.low);
+            let mut k = i + 2;
+            while k < revs.len() {
+                let rk = revs[k];
+                if rk.low <= zg && rk.high >= zd {
+                    end_bar = rk.end_bar;
+                    gg = gg.max(rk.high);
+                    dd = dd.min(rk.low);
+                    k += 1;
+                } else {
+                    break;
+                }
+            }
+            out.push(SegmentZhongShu { big_idx, start_bar, end_bar, zg, zd, gg, dd });
+            i = k;
+        }
+    }
+    out
+}
+
+pub fn detect_seg_third_marks(
+    big_segments: &[(usize, usize, bool)],
+    segments: &[(usize, usize, bool)],
+    strokes: &[Stroke],
+    zhongshus: &[SegmentZhongShu],
+    highs: &[f64],
+    lows: &[f64],
+) -> Vec<BigSegThirdMarker> {
+    let mut out = Vec::new();
+    for zs in zhongshus {
+        let (seg_start, seg_end, big_up) = big_segments[zs.big_idx];
+        // 中枢后第一段: 第一个起点 bar >= 中枢右边界的大段内线段
+        let mut k = seg_start;
+        while k <= seg_end {
+            if let Some(br) = resolve_seg_range(segments[k], strokes) {
+                if br.start_bar >= zs.end_bar {
+                    break;
+                }
+            }
+            k += 1;
+        }
+        //   扫描上界 = 下一条线段中枢的成型点（无 ⇒ 不设上界）。理由与害处见 `detect_bigseg_third_marks` 同处注释。
+        //   ⇒ 界只按**跨宿主段**取（`z.big_idx != zs.big_idx`，宿主 = 大段）。与 `detect_bigseg_third_marks` 逐条同构。
+        let next_zs_start = zhongshus
+            .iter()
+            .filter(|z| z.start_bar > zs.end_bar && z.big_idx != zs.big_idx)
+            .map(|z| z.start_bar)
+            .min()
+            .unwrap_or(usize::MAX);
+        //   仅层级降一级 —— 守卫 = 中枢宿主**大段之后第一个反向大段**的成立点（终点 bar）：
+        let zhongshu_host_dir = big_up;
+        let seq_end_bar = big_segments
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| *i > zs.big_idx && s.2 != zhongshu_host_dir)
+            .filter_map(|(_, s)| resolve_bigseg_range(*s, segments, strokes).map(|r| r.end_bar))
+            .find(|&end_bar| end_bar > zs.end_bar);
+        // 逐对 (k, k+1): 线三买对 = (向上, 向下), 线三卖对 = (向下, 向上)
+        while k + 1 < segments.len() {
+            let Some(r1) = resolve_seg_range(segments[k + 1], strokes) else {
+                break;
+            };
+            if r1.end_bar >= next_zs_start {
+                break;
+            }
+            if let Some(seq_end) = seq_end_bar {
+                if r1.end_bar >= seq_end {
+                    break;
+                }
+            }
+            let is_up_leave = segments[k].2;
+            if is_up_leave != big_up {
+                k += 1;
+                continue;
+            }
+            let hit = if is_up_leave {
+                // 向上线段离开 → 线三买: 回试向下线段终点 bar 最低价 > ZG
+                r1.end_bar < lows.len() && lows[r1.end_bar] > zs.zg
+            } else {
+                // 向下线段离开 → 线三卖: 回试向上线段终点 bar 最高价 < ZD
+                r1.end_bar < highs.len() && highs[r1.end_bar] < zs.zd
+            };
+            if hit {
+                if !out.iter().any(|m: &BigSegThirdMarker| m.bar_index == r1.end_bar && m.is_buy == is_up_leave) {
+                    out.push(BigSegThirdMarker {
+                        bar_index: r1.end_bar,
+                        price: if is_up_leave { lows[r1.end_bar] } else { highs[r1.end_bar] },
+                        is_buy: is_up_leave,
+                    });
+                }
+                break;
+            }
+            k += 1;
+        }
+    }
+
+    if let Some(&(first_start, _, true)) = big_segments.first() {
+        if first_start > 0 {
+            let down_segs: Vec<(usize, f64)> = segments
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.2)
+                .filter_map(|(i, _)| crate::resolve_seg_end_point(i, segments, strokes))
+                .collect();
+            let up_segs: Vec<(usize, f64)> = segments
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.2)
+                .filter_map(|(i, _)| crate::resolve_seg_end_point(i, segments, strokes))
+                .collect();
+            for k in 0..first_start {
+                let Some((dbe, _)) = crate::resolve_seg_end_point(k, segments, strokes) else { continue; };
+                let Some((_, c_price)) = up_segs.iter().find(|(b, _)| *b > dbe).copied() else { continue; };
+                for (rb, _) in down_segs.iter().filter(|(b, _)| *b > dbe) {
+                    if *rb < lows.len() && lows[*rb] > c_price {
+                        let dup = out.iter().any(|m| m.bar_index == *rb && m.is_buy);
+                        if !dup {
+                            out.push(BigSegThirdMarker {
+                                bar_index: *rb,
+                                price: lows[*rb],
+                                is_buy: true,
+                            });
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(&(first_start, _, false)) = big_segments.first() {
+        if first_start > 0 {
+            let down_segs: Vec<(usize, f64)> = segments
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.2)
+                .filter_map(|(i, _)| crate::resolve_seg_end_point(i, segments, strokes))
+                .collect();
+            let up_segs: Vec<(usize, f64)> = segments
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.2)
+                .filter_map(|(i, _)| crate::resolve_seg_end_point(i, segments, strokes))
+                .collect();
+            for k in 0..first_start {
+                let Some((ube, _)) = crate::resolve_seg_end_point(k, segments, strokes) else { continue; };
+                let Some((_, c_price)) = down_segs.iter().find(|(b, _)| *b > ube).copied() else { continue; };
+                for (rb, _) in up_segs.iter().filter(|(b, _)| *b > ube) {
+                    if *rb < highs.len() && highs[*rb] < c_price {
+                        let dup = out.iter().any(|m| m.bar_index == *rb && !m.is_buy);
+                        if !dup {
+                            out.push(BigSegThirdMarker {
+                                bar_index: *rb,
+                                price: highs[*rb],
+                                is_buy: false,
+                            });
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn detect_stroke_zhongshus(
+    segments: &[(usize, usize, bool)],
+    strokes: &[Stroke],
+) -> Vec<StrokeZhongShu> {
+    let mut out: Vec<StrokeZhongShu> = Vec::new();
+    for (seg_idx, &(seg_start, seg_end, seg_up)) in segments.iter().enumerate() {
+        if seg_end < seg_start + 2 || seg_end >= strokes.len() {
+            continue;
+        }
+        // 位置2 = 第一个反向笔
+        let b1 = resolve_stroke_range(&strokes[seg_start + 1]);
+        // 单反向笔中枢: 区间 = 位置2 笔高低点 (3 笔, 或判定对不重叠时退化)
+        let single_reverse = |end_bar: usize| StrokeZhongShu {
+            seg_idx,
+            start_bar: b1.start_bar,
+            end_bar,
+            zg: b1.high,
+            zd: b1.low,
+            gg: b1.high,
+            dd: b1.low,
+        };
+        if seg_end == seg_start + 2 {
+            out.push(single_reverse(b1.end_bar));
+            continue;
+        }
+        // 判定对: 位置4 (seg_start+3), 与位置2 同向笔
+        let b2 = resolve_stroke_range(&strokes[seg_start + 3]);
+        // 重叠确认: zd < zg 才构成重叠中枢
+        let zd = b1.low.max(b2.low);
+        let zg = b1.high.min(b2.high);
+        if zd >= zg {
+            // 不重叠: 退化为第一个反向笔自身 (与大段/线段中枢同规则)
+            out.push(single_reverse(b1.end_bar));
+            continue;
+        }
+        // 中枢成立: 区间 [zd, zg] 锁定; 参与笔 = 位置2..位置4 (含中间笔位置3)
+        let mut end_bar = b2.end_bar;
+        let mut gg = b1.high.max(b2.high);
+        let mut dd = b1.low.min(b2.low);
+        let bm = resolve_stroke_range(&strokes[seg_start + 2]);
+        gg = gg.max(bm.high);
+        dd = dd.min(bm.low);
+        // 延伸: 位置5起, 与 [zd, zg] 重叠 (low <= zg && high >= zd, 恰好相等也延伸),
+        // 首次不重叠 (离开区间) 即停止, 离开后即使跌回也不恢复。终点只推进到"与判定对同向"的笔。
+        let mut j = seg_start + 4;
+        while j <= seg_end {
+            let br = resolve_stroke_range(&strokes[j]);
+            if br.low <= zg && br.high >= zd {
+                if strokes[j].is_up != seg_up {
+                    end_bar = br.end_bar;
+                }
+                gg = gg.max(br.high);
+                dd = dd.min(br.low);
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        out.push(StrokeZhongShu {
+            seg_idx,
+            start_bar: b1.start_bar,
+            end_bar,
+            zg,
+            zd,
+            gg,
+            dd,
+        });
+    }
+    out
+}
+
+pub fn detect_stroke_zhongshus_by_overlap(
+    segments: &[(usize, usize, bool)],
+    strokes: &[Stroke],
+) -> Vec<StrokeZhongShu> {
+    let mut out: Vec<StrokeZhongShu> = Vec::new();
+    for (seg_idx, &(seg_start, seg_end, seg_up)) in segments.iter().enumerate() {
+        if seg_end >= strokes.len() {
+            continue;
+        }
+        // 本线段内的反向笔 (与线段的线段方向相反者; 同向笔不参与)
+        let mut revs: Vec<SegRange> = Vec::new();
+        for j in seg_start..=seg_end {
+            if strokes[j].is_up == seg_up {
+                continue;
+            }
+            revs.push(resolve_stroke_range(&strokes[j]));
+        }
+        let mk = |r: &SegRange| StrokeZhongShu {
+            seg_idx,
+            start_bar: r.start_bar,
+            end_bar: r.end_bar,
+            zg: r.high,
+            zd: r.low,
+            gg: r.high,
+            dd: r.low,
+        };
+        let mut i = 0usize;
+        while i < revs.len() {
+            let r1 = revs[i];
+            if i + 1 >= revs.len() {
+                out.push(mk(&r1));
+                break;
+            }
+            let r2 = revs[i + 1];
+            let zd = r1.low.max(r2.low);
+            let zg = r1.high.min(r2.high);
+            if zd >= zg {
+                // 不重叠 → 第一条自身即类中枢 (不延伸); 继续往后找下一个中枢
+                out.push(mk(&r1));
+                i += 1;
+                continue;
+            }
+            // 中枢成立: 左边界 = 第一条满足条件的反向笔起始 bar
+            let start_bar = r1.start_bar;
+            let mut end_bar = r2.end_bar;
+            let mut gg = r1.high.max(r2.high);
+            let mut dd = r1.low.min(r2.low);
+            let mut k = i + 2;
+            while k < revs.len() {
+                let rk = revs[k];
+                if rk.low <= zg && rk.high >= zd {
+                    end_bar = rk.end_bar;
+                    gg = gg.max(rk.high);
+                    dd = dd.min(rk.low);
+                    k += 1;
+                } else {
+                    break;
+                }
+            }
+            out.push(StrokeZhongShu { seg_idx, start_bar, end_bar, zg, zd, gg, dd });
+            i = k;
+        }
+    }
+    out
+}
+
+pub fn detect_stroke_third_marks(
+    segments: &[(usize, usize, bool)],
+    strokes: &[Stroke],
+    zhongshus: &[StrokeZhongShu],
+    highs: &[f64],
+    lows: &[f64],
+) -> Vec<BigSegThirdMarker> {
+    let mut out = Vec::new();
+    for zs in zhongshus {
+        let (str_start, str_end, seg_up) = segments[zs.seg_idx];
+        // 中枢后第一笔: 第一个起始 bar >= 中枢右边界的线段内笔
+        let mut k = str_start;
+        while k <= str_end {
+            let br = resolve_stroke_range(&strokes[k]);
+            if br.start_bar >= zs.end_bar {
+                break;
+            }
+            k += 1;
+        }
+        //   扫描上界 = 下一条笔中枢的成型点（无 ⇒ 不设上界）。理由与害处见 `detect_bigseg_third_marks` 同处注释。
+        //   （`z.seg_idx != zs.seg_idx`，宿主 = 线段）。与 `detect_seg_third_marks` / `detect_bigseg_third_marks` 逐条同构。
+        let next_zs_start = zhongshus
+            .iter()
+            .filter(|z| z.start_bar > zs.end_bar && z.seg_idx != zs.seg_idx)
+            .map(|z| z.start_bar)
+            .min()
+            .unwrap_or(usize::MAX);
+        let zhongshu_host_dir = seg_up;
+        let seq_end_bar = segments
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| *i > zs.seg_idx && s.2 != zhongshu_host_dir)
+            .filter_map(|(_, s)| resolve_seg_range(*s, strokes).map(|r| r.end_bar))
+            .find(|&end_bar| end_bar > zs.end_bar);
+        // 逐对 (k, k+1): 笔三买对 = (向上, 向下), 笔三卖对 = (向下, 向上)
+        while k + 1 < strokes.len() {
+            let r1 = resolve_stroke_range(&strokes[k + 1]);
+            if r1.end_bar >= next_zs_start {
+                break;
+            }
+            if let Some(seq_end) = seq_end_bar {
+                if r1.end_bar >= seq_end {
+                    break;
+                }
+            }
+            let is_up_leave = strokes[k].is_up;
+            if is_up_leave != seg_up {
+                k += 1;
+                continue;
+            }
+            let hit = if is_up_leave {
+                // 向上笔离开 → 笔三买: 回试向下笔终点 bar 最低价 > ZG
+                r1.end_bar < lows.len() && lows[r1.end_bar] > zs.zg
+            } else {
+                // 向下笔离开 → 笔三卖: 回试向上笔终点 bar 最高价 < ZD
+                r1.end_bar < highs.len() && highs[r1.end_bar] < zs.zd
+            };
+            if hit {
+                if !out.iter().any(|m: &BigSegThirdMarker| m.bar_index == r1.end_bar && m.is_buy == is_up_leave) {
+                    out.push(BigSegThirdMarker {
+                        bar_index: r1.end_bar,
+                        price: if is_up_leave { lows[r1.end_bar] } else { highs[r1.end_bar] },
+                        is_buy: is_up_leave,
+                    });
+                }
+                break;
+            }
+            k += 1;
+        }
+    }
+
+    if let Some(&(first_start, _, true)) = segments.first() {
+        if first_start > 0 {
+            let down_parts: Vec<(usize, f64)> = strokes
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.is_up)
+                .map(|(_, s)| (s.end_bar, s.end_price))
+                .collect();
+            let up_parts: Vec<(usize, f64)> = strokes
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.is_up)
+                .map(|(_, s)| (s.end_bar, s.end_price))
+                .collect();
+            for k in 0..first_start {
+                let dbe = strokes[k].end_bar;
+                let Some((_, c_price)) = up_parts.iter().find(|(b, _)| *b > dbe).copied() else { continue; };
+                for (rb, _) in down_parts.iter().filter(|(b, _)| *b > dbe) {
+                    if *rb < lows.len() && lows[*rb] > c_price {
+                        let dup = out.iter().any(|m| m.bar_index == *rb && m.is_buy);
+                        if !dup {
+                            out.push(BigSegThirdMarker { bar_index: *rb, price: lows[*rb], is_buy: true });
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(&(first_start, _, false)) = segments.first() {
+        if first_start > 0 {
+            let down_parts: Vec<(usize, f64)> = strokes
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !s.is_up)
+                .map(|(_, s)| (s.end_bar, s.end_price))
+                .collect();
+            let up_parts: Vec<(usize, f64)> = strokes
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.is_up)
+                .map(|(_, s)| (s.end_bar, s.end_price))
+                .collect();
+            for k in 0..first_start {
+                let ube = strokes[k].end_bar;
+                let Some((_, c_price)) = down_parts.iter().find(|(b, _)| *b > ube).copied() else { continue; };
+                for (rb, _) in up_parts.iter().filter(|(b, _)| *b > ube) {
+                    if *rb < highs.len() && highs[*rb] < c_price {
+                        let dup = out.iter().any(|m| m.bar_index == *rb && !m.is_buy);
+                        if !dup {
+                            out.push(BigSegThirdMarker { bar_index: *rb, price: highs[*rb], is_buy: false });
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn detect_bigseg_zhongshus(
@@ -1734,6 +2353,12 @@ pub const SUPERIOR_THIRD_ALL_ZHONGSHU: bool = true;
 /// 大段三买/三卖中枢集口径开关 (单点可控)
 pub const BIGSEG_THIRD_ALL_ZHONGSHU: bool = true;
 
+/// 线段三买/三卖中枢集开关: 每宿主大段内全部线段中枢, 逐买卖点都标
+pub const SEG_THIRD_ALL_ZHONGSHU: bool = true;
+
+/// 笔三买/三卖中枢集开关: 每宿主线段内全部笔中枢
+pub const STROKE_THIRD_ALL_ZHONGSHU: bool = true;
+
 /// 3+N 序列延伸标记 (大段级与高级段级共用)
 /// `order`: 0 = 基准大三买/大三卖 (等同 third marks), 1 = 3+1, 2 = 3+2 ...
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1861,6 +2486,37 @@ pub fn superior_third_marks_all_zhongshu(
 ) -> Vec<BigSegThirdMarker> {
     let zhongshus = superior_zhongshu_set(sups, bigs, segs, strokes);
     detect_superior_third_marks(sups, bigs, segs, strokes, &zhongshus, highs, lows)
+}
+
+/// 线段三买/三卖 —— 生产入口（每宿主大段内全部线段中枢，与 bigseg 级同构，仅层级不同）。
+pub fn seg_third_marks_all_zhongshu(
+    big_segments: &[(usize, usize, bool)],
+    segments: &[(usize, usize, bool)],
+    strokes: &[Stroke],
+    highs: &[f64],
+    lows: &[f64],
+) -> Vec<BigSegThirdMarker> {
+    let zhongshus = if SEG_THIRD_ALL_ZHONGSHU {
+        detect_seg_zhongshus_by_overlap(big_segments, segments, strokes)
+    } else {
+        detect_seg_zhongshus(big_segments, segments, strokes)
+    };
+    detect_seg_third_marks(big_segments, segments, strokes, &zhongshus, highs, lows)
+}
+
+/// 笔三买/三卖 —— 生产入口（每宿主线段内全部笔中枢，与上一层同构）。
+pub fn stroke_third_marks_all_zhongshu(
+    segments: &[(usize, usize, bool)],
+    strokes: &[Stroke],
+    highs: &[f64],
+    lows: &[f64],
+) -> Vec<BigSegThirdMarker> {
+    let zhongshus = if STROKE_THIRD_ALL_ZHONGSHU {
+        detect_stroke_zhongshus_by_overlap(segments, strokes)
+    } else {
+        detect_stroke_zhongshus(segments, strokes)
+    };
+    detect_stroke_third_marks(segments, strokes, &zhongshus, highs, lows)
 }
 
 /// 大段三买/三卖 —— **生产入口**（按 [`BIGSEG_THIRD_ALL_ZHONGSHU`] 决定中枢集口径）。

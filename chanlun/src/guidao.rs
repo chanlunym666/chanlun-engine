@@ -1,6 +1,6 @@
 //! 三级轨道系统 (笔/线段/大段 轨道与转信号) + 大段 2+N 买卖点 + 买点撤回过滤
 
-use crate::{Fractal, MergedCandle, process_merged_candles, resolve_seg_end_point, resolve_sup_end_point, Stroke, SecondMarker};
+use crate::{Fractal, MergedCandle, process_merged_candles, resolve_seg_end_point, resolve_seg_start_point, resolve_sup_end_point, resolve_sup_start_point, Stroke, SecondMarker};
 use crate::zhongshu::BigSegThirdMarker;
 
 #[derive(Debug, Clone)]
@@ -222,6 +222,253 @@ pub fn calc_lower_band_case2(
 
     band_points
 }
+
+
+fn fractal_confirm_map(
+    merged: &[MergedCandle],
+    fractals: &[Fractal],
+    is_upper: bool,
+) -> std::collections::HashMap<usize, usize> {
+    let mut confirm: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for f in fractals {
+        if f.is_top == is_upper && f.merged_index + 1 < merged.len() {
+            let cb = if is_upper {
+                merged[f.merged_index + 1].high_bar_index
+            } else {
+                merged[f.merged_index + 1].low_bar_index
+            };
+            confirm.insert(f.bar_index, cb);
+        }
+    }
+    confirm
+}
+
+fn relocate_case5_anchor(
+    pts: Vec<BandPoint>,
+    merged: &[MergedCandle],
+    fractals: &[Fractal],
+    is_upper: bool,
+) -> Vec<BandPoint> {
+    let confirm = fractal_confirm_map(merged, fractals, is_upper);
+    pts.into_iter()
+        .map(|p| {
+            match confirm.get(&p.bar_index) {
+                Some(&cb) => BandPoint { value: p.value, bar_index: cb },
+                None => p,
+            }
+        })
+        .collect()
+}
+
+pub fn calc_lower_band_case5(
+    strokes: &[Stroke],
+    segments: &[(usize, usize, bool)],
+    highs: &[f64],
+    lows: &[f64],
+    merged: &[MergedCandle],
+    fractals: &[Fractal],
+) -> Vec<BandPoint> {
+    let mut pts: Vec<BandPoint> = Vec::new();
+    if segments.is_empty() || strokes.is_empty() { return pts; }
+    // 向上笔按 end_bar 建索引 (sell marker.bar_index = 向上回试笔终点 bar)
+    let up_by_end: std::collections::HashMap<usize, &Stroke> = strokes
+        .iter().filter(|s| s.is_up).map(|s| (s.end_bar, s)).collect();
+    // 来源①: 笔二卖
+    for m in crate::detect_stroke_second_sell_markers(strokes, segments) {
+        if let Some(s) = up_by_end.get(&m.bar_index) {
+            pts.push(BandPoint { value: s.start_price, bar_index: s.start_bar });
+        }
+    }
+    // 来源②: 笔二+1卖 (order==1)
+    for m in detect_stroke_cf_sell_markers(segments, strokes)
+        .into_iter().filter(|m| m.order == 1)
+    {
+        if let Some(s) = up_by_end.get(&m.bar_index) {
+            pts.push(BandPoint { value: s.start_price, bar_index: s.start_bar });
+        }
+    }
+    for m in crate::zhongshu::stroke_third_marks_all_zhongshu(segments, strokes, highs, lows)
+        .into_iter().filter(|m| !m.is_buy)
+    {
+        if let Some(s) = up_by_end.get(&m.bar_index) {
+            pts.push(BandPoint { value: s.start_price, bar_index: s.start_bar });
+        }
+    }
+    relocate_case5_anchor(pts, merged, fractals, false)
+}
+
+pub fn calc_upper_band_case5(
+    strokes: &[Stroke],
+    segments: &[(usize, usize, bool)],
+    highs: &[f64],
+    lows: &[f64],
+    merged: &[MergedCandle],
+    fractals: &[Fractal],
+) -> Vec<BandPoint> {
+    let mut pts: Vec<BandPoint> = Vec::new();
+    if segments.is_empty() || strokes.is_empty() { return pts; }
+    let down_by_end: std::collections::HashMap<usize, &Stroke> = strokes
+        .iter().filter(|s| !s.is_up).map(|s| (s.end_bar, s)).collect();
+    // 来源①: 笔二买
+    for m in crate::detect_stroke_second_buy_markers(strokes, segments) {
+        if let Some(s) = down_by_end.get(&m.bar_index) {
+            pts.push(BandPoint { value: s.start_price, bar_index: s.start_bar });
+        }
+    }
+    // 来源②: 笔二+1买 (order==1)
+    for m in detect_stroke_cf_buy_markers(segments, strokes)
+        .into_iter().filter(|m| m.order == 1)
+    {
+        if let Some(s) = down_by_end.get(&m.bar_index) {
+            pts.push(BandPoint { value: s.start_price, bar_index: s.start_bar });
+        }
+    }
+    for m in crate::zhongshu::stroke_third_marks_all_zhongshu(segments, strokes, highs, lows)
+        .into_iter().filter(|m| m.is_buy)
+    {
+        if let Some(s) = down_by_end.get(&m.bar_index) {
+            pts.push(BandPoint { value: s.start_price, bar_index: s.start_bar });
+        }
+    }
+    relocate_case5_anchor(pts, merged, fractals, true)
+}
+
+pub fn calc_seg_lower_band_case5(
+    strokes: &[Stroke],
+    segments: &[(usize, usize, bool)],
+    big_segments: &[(usize, usize, bool)],
+    highs: &[f64],
+    lows: &[f64],
+    merged: &[MergedCandle],
+    fractals: &[Fractal],
+) -> Vec<BandPoint> {
+    let mut pts: Vec<BandPoint> = Vec::new();
+    if segments.is_empty() || big_segments.is_empty() { return pts; }
+    // 向上线段按终点 bar → 线段索引 (marker.bar_index = 向上线段终点 bar)
+    let up_by_end: std::collections::HashMap<usize, usize> = segments.iter().enumerate()
+        .filter(|(_, s)| s.2)
+        .filter_map(|(i, _)| resolve_seg_end_point(i, segments, strokes).map(|(b, _)| (b, i)))
+        .collect();
+    let push_from = |bar: usize, pts: &mut Vec<BandPoint>| {
+        if let Some(&si) = up_by_end.get(&bar) {
+            if let Some((sb, sp)) = resolve_seg_start_point(si, segments, strokes) {
+                pts.push(BandPoint { value: sp, bar_index: sb });
+            }
+        }
+    };
+    for m in crate::detect_seg_second_sell_markers(strokes, segments, big_segments) { push_from(m.bar_index, &mut pts); }
+    for m in detect_seg_cf_sell_markers(big_segments, segments, strokes).into_iter().filter(|m| m.order == 1) { push_from(m.bar_index, &mut pts); }
+    // 🆕 来源③: 线三卖（与笔级同规；中枢集 = 每宿主大段内全部线段中枢）
+    for m in crate::zhongshu::seg_third_marks_all_zhongshu(big_segments, segments, strokes, highs, lows)
+        .into_iter().filter(|m| !m.is_buy)
+    {
+        push_from(m.bar_index, &mut pts);
+    }
+    relocate_case5_anchor(pts, merged, fractals, false)
+}
+
+pub fn calc_seg_upper_band_case5(
+    strokes: &[Stroke],
+    segments: &[(usize, usize, bool)],
+    big_segments: &[(usize, usize, bool)],
+    highs: &[f64],
+    lows: &[f64],
+    merged: &[MergedCandle],
+    fractals: &[Fractal],
+) -> Vec<BandPoint> {
+    let mut pts: Vec<BandPoint> = Vec::new();
+    if segments.is_empty() || big_segments.is_empty() { return pts; }
+    let down_by_end: std::collections::HashMap<usize, usize> = segments.iter().enumerate()
+        .filter(|(_, s)| !s.2)
+        .filter_map(|(i, _)| resolve_seg_end_point(i, segments, strokes).map(|(b, _)| (b, i)))
+        .collect();
+    let push_from = |bar: usize, pts: &mut Vec<BandPoint>| {
+        if let Some(&si) = down_by_end.get(&bar) {
+            if let Some((sb, sp)) = resolve_seg_start_point(si, segments, strokes) {
+                pts.push(BandPoint { value: sp, bar_index: sb });
+            }
+        }
+    };
+    for m in crate::detect_seg_second_buy_markers(strokes, segments, big_segments) { push_from(m.bar_index, &mut pts); }
+    for m in detect_seg_cf_buy_markers(big_segments, segments, strokes).into_iter().filter(|m| m.order == 1) { push_from(m.bar_index, &mut pts); }
+    for m in crate::zhongshu::seg_third_marks_all_zhongshu(big_segments, segments, strokes, highs, lows)
+        .into_iter().filter(|m| m.is_buy)
+    {
+        push_from(m.bar_index, &mut pts);
+    }
+    relocate_case5_anchor(pts, merged, fractals, true)
+}
+
+pub fn calc_bigseg_lower_band_case5(
+    strokes: &[Stroke],
+    segments: &[(usize, usize, bool)],
+    big_segments: &[(usize, usize, bool)],
+    superior_segments: &[(usize, usize, bool)],
+    highs: &[f64],
+    lows: &[f64],
+    merged: &[MergedCandle],
+    fractals: &[Fractal],
+) -> Vec<BandPoint> {
+    let mut pts: Vec<BandPoint> = Vec::new();
+    if big_segments.is_empty() || superior_segments.is_empty() { return pts; }
+    let up_by_end: std::collections::HashMap<usize, usize> = big_segments.iter().enumerate()
+        .filter(|(_, s)| s.2)
+        .filter_map(|(i, _)| resolve_sup_end_point(i, big_segments, segments, strokes).map(|(b, _)| (b, i)))
+        .collect();
+    let push_from = |bar: usize, pts: &mut Vec<BandPoint>| {
+        if let Some(&bi) = up_by_end.get(&bar) {
+            if let Some((sb, sp)) = resolve_sup_start_point(bi, big_segments, segments, strokes) {
+                pts.push(BandPoint { value: sp, bar_index: sb });
+            }
+        }
+    };
+    for m in crate::detect_second_sell_markers(strokes, segments, big_segments, superior_segments) { push_from(m.bar_index, &mut pts); }
+    for m in detect_bigseg_cf_sell_markers(superior_segments, big_segments, segments, strokes, &[], &[], &[])
+        .into_iter().filter(|m| m.order == 1) { push_from(m.bar_index, &mut pts); }
+    // 🆕 来源③: 大三卖（与笔级/线段级同规；中枢集 = 每高级段内全部大段中枢）
+    for m in crate::zhongshu::bigseg_third_marks_all_zhongshu(superior_segments, big_segments, segments, strokes, highs, lows)
+        .into_iter().filter(|m| !m.is_buy)
+    {
+        push_from(m.bar_index, &mut pts);
+    }
+    relocate_case5_anchor(pts, merged, fractals, false)
+}
+
+pub fn calc_bigseg_upper_band_case5(
+    strokes: &[Stroke],
+    segments: &[(usize, usize, bool)],
+    big_segments: &[(usize, usize, bool)],
+    superior_segments: &[(usize, usize, bool)],
+    highs: &[f64],
+    lows: &[f64],
+    merged: &[MergedCandle],
+    fractals: &[Fractal],
+) -> Vec<BandPoint> {
+    let mut pts: Vec<BandPoint> = Vec::new();
+    if big_segments.is_empty() || superior_segments.is_empty() { return pts; }
+    let down_by_end: std::collections::HashMap<usize, usize> = big_segments.iter().enumerate()
+        .filter(|(_, s)| !s.2)
+        .filter_map(|(i, _)| resolve_sup_end_point(i, big_segments, segments, strokes).map(|(b, _)| (b, i)))
+        .collect();
+    let push_from = |bar: usize, pts: &mut Vec<BandPoint>| {
+        if let Some(&bi) = down_by_end.get(&bar) {
+            if let Some((sb, sp)) = resolve_sup_start_point(bi, big_segments, segments, strokes) {
+                pts.push(BandPoint { value: sp, bar_index: sb });
+            }
+        }
+    };
+    for m in crate::detect_second_buy_markers(strokes, segments, big_segments, superior_segments) { push_from(m.bar_index, &mut pts); }
+    for m in detect_bigseg_cf_buy_markers(superior_segments, big_segments, segments, strokes, &[], &[], &[])
+        .into_iter().filter(|m| m.order == 1) { push_from(m.bar_index, &mut pts); }
+    for m in crate::zhongshu::bigseg_third_marks_all_zhongshu(superior_segments, big_segments, segments, strokes, highs, lows)
+        .into_iter().filter(|m| m.is_buy)
+    {
+        push_from(m.bar_index, &mut pts);
+    }
+    relocate_case5_anchor(pts, merged, fractals, true)
+}
+
+
 
 pub fn apply_tracking(
     band_points: &[BandPoint],
@@ -568,6 +815,11 @@ pub fn compute_stroke_bands_with_levels(
     let (lower_c1, down_strokes) = calc_lower_band_case1(final_fractals);
     let lower_c2 = calc_lower_band_case2(final_fractals);
 
+    // Case5: 笔买卖点锚点轨点, 独立分支 (二买/二卖 + 二+1买/二+1卖 + 三买/三卖)
+    // 轨点重定位到分型确认 bar, merged 提前构建供后续复用
+    let merged_early = process_merged_candles(highs, lows);
+    let upper_c5 = calc_upper_band_case5(strokes, segments, highs, lows, &merged_early, final_fractals);
+    let lower_c5 = calc_lower_band_case5(strokes, segments, highs, lows, &merged_early, final_fractals);
 
     let turn_signals = detect_turn_signals_with_levels(strokes, segments, highs, lows, levels);
     let upper_c3 = calc_upper_band_case3(&turn_signals, strokes);
@@ -583,16 +835,17 @@ pub fn compute_stroke_bands_with_levels(
     upper_raw.extend(upper_c2);
     upper_raw.extend(upper_c3);
     upper_raw.extend(upper_c4);
+    upper_raw.extend(upper_c5);
     upper_raw.sort_by_key(|p| p.bar_index);
     let upper_band = apply_tracking(&upper_raw, &up_strokes, true);
-    
-    let merged = process_merged_candles(highs, lows);
+    let merged = merged_early;
     let upper_band = relocate_band_lift_points(upper_band, &upper_raw, &merged, final_fractals, true);
 
     let mut lower_raw = lower_c1;
     lower_raw.extend(lower_c2);
     lower_raw.extend(lower_c3);
     lower_raw.extend(lower_c4);
+    lower_raw.extend(lower_c5);
     lower_raw.sort_by_key(|p| p.bar_index);
     let lower_band = apply_tracking(&lower_raw, &down_strokes, false);
     let lower_band = relocate_band_lift_points(lower_band, &lower_raw, &merged, final_fractals, false);
@@ -918,6 +1171,10 @@ pub fn compute_segment_bands_with_levels(
     let seg_upper_c2 = calc_seg_upper_band_case2(segments, strokes);
     let (seg_lower_c1, seg_down) = calc_seg_lower_band_case1(segments, strokes);
     let seg_lower_c2 = calc_seg_lower_band_case2(segments, strokes);
+    // Case5: 线段买卖点锚点轨点, 与笔级同构 (部件=线段, 宿主=大段)
+    let merged_early = process_merged_candles(highs, lows);
+    let seg_upper_c5 = calc_seg_upper_band_case5(strokes, segments, big_segments, highs, lows, &merged_early, final_fractals);
+    let seg_lower_c5 = calc_seg_lower_band_case5(strokes, segments, big_segments, highs, lows, &merged_early, final_fractals);
     let seg_turn_signals = detect_segment_turn_signals_with_levels(segments, big_segments, strokes, highs, lows, levels);
     let seg_upper_c3 = calc_seg_upper_band_case3(&seg_turn_signals, segments, strokes);
     let seg_lower_c3 = calc_seg_lower_band_case3(&seg_turn_signals, segments, strokes);
@@ -925,14 +1182,13 @@ pub fn compute_segment_bands_with_levels(
     let seg_upper_c4 = calc_seg_upper_band_case4(&seg_v_signals, segments, strokes);
     let seg_lower_c4 = calc_seg_lower_band_case4(&seg_v_signals, segments, strokes);
 
-    let mut upper_raw = seg_upper_c1; upper_raw.extend(seg_upper_c2); upper_raw.extend(seg_upper_c3); upper_raw.extend(seg_upper_c4);
+    let mut upper_raw = seg_upper_c1; upper_raw.extend(seg_upper_c2); upper_raw.extend(seg_upper_c3); upper_raw.extend(seg_upper_c4); upper_raw.extend(seg_upper_c5);
     upper_raw.sort_by_key(|p| p.bar_index);
     let upper_band = apply_tracking(&upper_raw, &seg_up, true);
-    let mut lower_raw = seg_lower_c1; lower_raw.extend(seg_lower_c2); lower_raw.extend(seg_lower_c3); lower_raw.extend(seg_lower_c4);
+    let mut lower_raw = seg_lower_c1; lower_raw.extend(seg_lower_c2); lower_raw.extend(seg_lower_c3); lower_raw.extend(seg_lower_c4); lower_raw.extend(seg_lower_c5);
     lower_raw.sort_by_key(|p| p.bar_index);
     let lower_band = apply_tracking(&lower_raw, &seg_down, false);
-    
-    let merged = process_merged_candles(highs, lows);
+    let merged = merged_early;
     let upper_band = relocate_band_lift_points(upper_band, &upper_raw, &merged, final_fractals, true);
     let lower_band = relocate_band_lift_points(lower_band, &lower_raw, &merged, final_fractals, false);
     (upper_band, lower_band)
@@ -1290,20 +1546,23 @@ pub fn compute_bigseg_bands_with_levels(
     let bigseg_upper_c2 = calc_bigseg_upper_band_case2(big_segments, segments, strokes);
     let (bigseg_lower_c1, bigseg_down) = calc_bigseg_lower_band_case1(big_segments, segments, strokes);
     let bigseg_lower_c2 = calc_bigseg_lower_band_case2(big_segments, segments, strokes);
+    // Case5: 大段买卖点锚点轨点, 与笔级/线段级同构 (部件=大段, 宿主=高级段)
+    let merged_early = process_merged_candles(highs, lows);
+    let bigseg_upper_c5 = calc_bigseg_upper_band_case5(strokes, segments, big_segments, superior_segments, highs, lows, &merged_early, final_fractals);
+    let bigseg_lower_c5 = calc_bigseg_lower_band_case5(strokes, segments, big_segments, superior_segments, highs, lows, &merged_early, final_fractals);
     let bigseg_turn_signals = detect_big_seg_turn_signals_with_levels(big_segments, segments, strokes, superior_segments, levels);
     let bigseg_upper_c3 = calc_bigseg_upper_band_case3(&bigseg_turn_signals, big_segments, segments, strokes);
     let bigseg_lower_c3 = calc_bigseg_lower_band_case3(&bigseg_turn_signals, big_segments, segments, strokes);
     let big_v_signals = detect_big_v_signals(&bigseg_turn_signals);
     let bigseg_upper_c4 = calc_bigseg_upper_band_case4(&big_v_signals, big_segments, segments, strokes);
     let bigseg_lower_c4 = calc_bigseg_lower_band_case4(&big_v_signals, big_segments, segments, strokes);
-    let mut upper_raw = bigseg_upper_c1; upper_raw.extend(bigseg_upper_c2); upper_raw.extend(bigseg_upper_c3); upper_raw.extend(bigseg_upper_c4);
+    let mut upper_raw = bigseg_upper_c1; upper_raw.extend(bigseg_upper_c2); upper_raw.extend(bigseg_upper_c3); upper_raw.extend(bigseg_upper_c4); upper_raw.extend(bigseg_upper_c5);
     upper_raw.sort_by_key(|p| p.bar_index);
     let upper_band = apply_tracking(&upper_raw, &bigseg_up, true);
-    let mut lower_raw = bigseg_lower_c1; lower_raw.extend(bigseg_lower_c2); lower_raw.extend(bigseg_lower_c3); lower_raw.extend(bigseg_lower_c4);
+    let mut lower_raw = bigseg_lower_c1; lower_raw.extend(bigseg_lower_c2); lower_raw.extend(bigseg_lower_c3); lower_raw.extend(bigseg_lower_c4); lower_raw.extend(bigseg_lower_c5);
     lower_raw.sort_by_key(|p| p.bar_index);
     let lower_band = apply_tracking(&lower_raw, &bigseg_down, false);
-    
-    let merged = process_merged_candles(highs, lows);
+    let merged = merged_early;
     let upper_band = relocate_band_lift_points(upper_band, &upper_raw, &merged, final_fractals, true);
     let lower_band = relocate_band_lift_points(lower_band, &lower_raw, &merged, final_fractals, false);
     (upper_band, lower_band, upper_raw, lower_raw)
@@ -1405,7 +1664,7 @@ pub fn detect_bigseg_cf_buy_markers_stop(
 
         // C = 锚点后首个向上大段终点 (high)
         let Some((_, c_price)) = up_bigs.iter().find(|(b, _)| *b > dbe).copied() else { continue; };
-        if c_price > f_price {
+        if c_price >= f_price {
             markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: true, order: 1 });
             // 2+N 序列延伸 (对齐高2+N): 参考高点 = min(U1, U2) 固定;
             // 新向下高级段终点 bar 为界; 满足 min(U1,U2) > X > 锚点价 → 依次标记 2+2, 2+3, ...
@@ -1464,7 +1723,7 @@ pub fn detect_bigseg_cf_buy_markers_stop(
                 }
                 // C = 锚点后首个向上大段终点 (high)
                 let Some((_, c_price)) = up_bigs.iter().find(|(b, _)| *b > dbe).copied() else { continue; };
-                if c_price > f_price {
+                if c_price >= f_price {
                     markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: true, order: 1 });
                     // 2+N 序列延伸 (与现有一致): 参考高点 = min(U1, U2) 固定; 边界 = 第一个向下高级段终点
                     let second_up = up_bigs.iter().filter(|(b, _)| *b > dbe).nth(1);
@@ -1531,7 +1790,7 @@ pub fn detect_bigseg_cf_buy_markers_stop(
                         // C = 锚点后首个向上大段终点 (high)
                         let c = up_bigs.iter().find(|(b, _)| *b > dbe).copied();
                         if let Some((_, c_price)) = c {
-                            if c_price > f_price {
+                            if c_price >= f_price {
                                 markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: true, order: 1 });
                                 // 2+N 序列延伸 (与现有一致): 参考高点 = min(U1, U2) 固定; 边界 = 第一个向下高级段终点
                                 let second_up = up_bigs.iter().filter(|(b, _)| *b > dbe).nth(1);
@@ -1644,7 +1903,7 @@ pub fn detect_bigseg_cf_sell_markers_stop(
 
         // C = 锚点后首个向下大段终点 (low)
         let Some((_, c_price)) = down_bigs.iter().find(|(b, _)| *b > ube).copied() else { continue; };
-        if c_price < f_price {
+        if c_price <= f_price {
             markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: false, order: 1 });
             // 2+N 序列延伸 (镜像, 对齐高2+N卖): 参考低点 = max(C', C'+1) 固定;
             // 新向上高级段终点 bar 为界; 满足 max(C',C'+1) < X < 锚点价 → 依次标记 2+2, 2+3, ...
@@ -1702,7 +1961,7 @@ pub fn detect_bigseg_cf_sell_markers_stop(
                 }
                 // C = 锚点后首个向下大段终点 (low)
                 let Some((_, c_price)) = down_bigs.iter().find(|(b, _)| *b > ube).copied() else { continue; };
-                if c_price < f_price {
+                if c_price <= f_price {
                     markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: false, order: 1 });
                     // 2+N 序列延伸 (镜像, 与现有一致): 参考低点 = max(C', C'+1) 固定; 边界 = 第一个向上高级段终点
                     let second_down = down_bigs.iter().filter(|(b, _)| *b > ube).nth(1);
@@ -1768,7 +2027,7 @@ pub fn detect_bigseg_cf_sell_markers_stop(
                         // C = 锚点后首个向下大段终点 (low)
                         let c = down_bigs.iter().find(|(b, _)| *b > ube).copied();
                         if let Some((_, c_price)) = c {
-                            if c_price < f_price {
+                            if c_price <= f_price {
                                 markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: false, order: 1 });
                                 // 2+N 序列延伸 (镜像, 与现有一致): 参考低点 = max(C', C'+1) 固定; 边界 = 第一个向上高级段终点
                                 let second_down = down_bigs.iter().filter(|(b, _)| *b > ube).nth(1);
@@ -1945,7 +2204,7 @@ pub fn detect_seg_cf_buy_markers(
 
         // C = 锚点后首个向上线段终点 (high)
         let Some((_, c_price)) = up_segs.iter().find(|(b, _)| *b > dbe).copied() else { continue; };
-        if c_price > f_price {
+        if c_price >= f_price {
             markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: true, order: 1 });
             // 2+N 序列延伸: 参考高点 = min(U1, U2) 固定; 新向下大段终点 bar 为界
             let second_up = up_segs.iter().filter(|(b, _)| *b > dbe).nth(1);
@@ -1987,7 +2246,7 @@ pub fn detect_seg_cf_buy_markers(
                     if third_bar >= nb { continue; }
                 }
                 let Some((_, c_price)) = up_segs.iter().find(|(b, _)| *b > dbe).copied() else { continue; };
-                if c_price > f_price {
+                if c_price >= f_price {
                     markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: true, order: 1 });
                     let second_up = up_segs.iter().filter(|(b, _)| *b > dbe).nth(1);
                     let ref_high = second_up.map(|(_, h)| c_price.min(*h));
@@ -2035,7 +2294,7 @@ pub fn detect_seg_cf_buy_markers(
                     if window_ok {
                         let c = up_segs.iter().find(|(b, _)| *b > dbe).copied();
                         if let Some((_, c_price)) = c {
-                            if c_price > f_price {
+                            if c_price >= f_price {
                                 markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: true, order: 1 });
                                 let second_up = up_segs.iter().filter(|(b, _)| *b > dbe).nth(1);
                                 let ref_high = second_up.map(|(_, h)| c_price.min(*h));
@@ -2100,7 +2359,7 @@ pub fn detect_seg_cf_sell_markers(
         }
 
         let Some((_, c_price)) = down_segs.iter().find(|(b, _)| *b > ube).copied() else { continue; };
-        if c_price < f_price {
+        if c_price <= f_price {
             markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: false, order: 1 });
             let second_down = down_segs.iter().filter(|(b, _)| *b > ube).nth(1);
             let ref_low = second_down.map(|(_, l)| c_price.max(*l));
@@ -2141,7 +2400,7 @@ pub fn detect_seg_cf_sell_markers(
                     if third_bar >= nb { continue; }
                 }
                 let Some((_, c_price)) = down_segs.iter().find(|(b, _)| *b > ube).copied() else { continue; };
-                if c_price < f_price {
+                if c_price <= f_price {
                     markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: false, order: 1 });
                     let second_down = down_segs.iter().filter(|(b, _)| *b > ube).nth(1);
                     let ref_low = second_down.map(|(_, l)| c_price.max(*l));
@@ -2189,7 +2448,7 @@ pub fn detect_seg_cf_sell_markers(
                     if window_ok {
                         let c = down_segs.iter().find(|(b, _)| *b > ube).copied();
                         if let Some((_, c_price)) = c {
-                            if c_price < f_price {
+                            if c_price <= f_price {
                                 markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: false, order: 1 });
                                 let second_down = down_segs.iter().filter(|(b, _)| *b > ube).nth(1);
                                 let ref_low = second_down.map(|(_, l)| c_price.max(*l));
@@ -2260,7 +2519,7 @@ pub fn detect_stroke_cf_buy_markers(
 
         // C = 锚点后首个向上笔终点 (high)
         let Some((_, c_price)) = up_parts.iter().find(|(b, _)| *b > dbe).copied() else { continue; };
-        if c_price > f_price {
+        if c_price >= f_price {
             markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: true, order: 1 });
             // 2+N 序列延伸: 参考高点 = min(U1, U2) 固定; 新向下线段终点 bar 为界
             let second_up = up_parts.iter().filter(|(b, _)| *b > dbe).nth(1);
@@ -2302,7 +2561,7 @@ pub fn detect_stroke_cf_buy_markers(
                     if third_bar >= nb { continue; }
                 }
                 let Some((_, c_price)) = up_parts.iter().find(|(b, _)| *b > dbe).copied() else { continue; };
-                if c_price > f_price {
+                if c_price >= f_price {
                     markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: true, order: 1 });
                     let second_up = up_parts.iter().filter(|(b, _)| *b > dbe).nth(1);
                     let ref_high = second_up.map(|(_, h)| c_price.min(*h));
@@ -2349,7 +2608,7 @@ pub fn detect_stroke_cf_buy_markers(
                     };
                     if window_ok {
                         if let Some((_, c_price)) = up_parts.iter().find(|(b, _)| *b > dbe).copied() {
-                            if c_price > f_price {
+                            if c_price >= f_price {
                                 markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: true, order: 1 });
                                 let second_up = up_parts.iter().filter(|(b, _)| *b > dbe).nth(1);
                                 let ref_high = second_up.map(|(_, h)| c_price.min(*h));
@@ -2411,7 +2670,7 @@ pub fn detect_stroke_cf_sell_markers(
         }
 
         let Some((_, c_price)) = down_parts.iter().find(|(b, _)| *b > ube).copied() else { continue; };
-        if c_price < f_price {
+        if c_price <= f_price {
             markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: false, order: 1 });
             let second_down = down_parts.iter().filter(|(b, _)| *b > ube).nth(1);
             let ref_low = second_down.map(|(_, l)| c_price.max(*l));
@@ -2452,7 +2711,7 @@ pub fn detect_stroke_cf_sell_markers(
                     if third_bar >= nb { continue; }
                 }
                 let Some((_, c_price)) = down_parts.iter().find(|(b, _)| *b > ube).copied() else { continue; };
-                if c_price < f_price {
+                if c_price <= f_price {
                     markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: false, order: 1 });
                     let second_down = down_parts.iter().filter(|(b, _)| *b > ube).nth(1);
                     let ref_low = second_down.map(|(_, l)| c_price.max(*l));
@@ -2499,7 +2758,7 @@ pub fn detect_stroke_cf_sell_markers(
                     };
                     if window_ok {
                         if let Some((_, c_price)) = down_parts.iter().find(|(b, _)| *b > ube).copied() {
-                            if c_price < f_price {
+                            if c_price <= f_price {
                                 markers.push(SecondPlusOneMarker { bar_index: third_bar, price: f_price, is_buy: false, order: 1 });
                                 let second_down = down_parts.iter().filter(|(b, _)| *b > ube).nth(1);
                                 let ref_low = second_down.map(|(_, l)| c_price.max(*l));
