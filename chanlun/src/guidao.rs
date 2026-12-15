@@ -121,6 +121,11 @@ pub fn calc_upper_band_case2(
 
         if second_space >= first_space * 1.618 && first_high > second_high {
             band_points.push(BandPoint {
+                value: second_high,
+                bar_index: down_strokes[i].bar_index,
+            });
+        } else if second_high < first_high && second_low < first_low {
+            band_points.push(BandPoint {
                 value: first_high,
                 bar_index: down_strokes[i - 1].bar_index,
             });
@@ -192,7 +197,7 @@ pub fn calc_lower_band_case2(
             up_strokes2.push(StrokeForTracking {
                 high: curr.price,
                 low: prev.price,
-                bar_index: curr.bar_index,
+                bar_index: prev.bar_index,
             });
         }
     }
@@ -213,6 +218,11 @@ pub fn calc_lower_band_case2(
         let second_space = second_high - second_low;
 
         if second_space >= first_space * 1.618 && first_low < second_low {
+            band_points.push(BandPoint {
+                value: second_low,
+                bar_index: up_strokes2[i].bar_index,
+            });
+        } else if second_high > first_high && second_low > first_low {
             band_points.push(BandPoint {
                 value: first_low,
                 bar_index: up_strokes2[i - 1].bar_index,
@@ -940,8 +950,10 @@ pub fn calc_seg_upper_band_case2(
     let mut band_points: Vec<BandPoint> = Vec::new();
     for i in 1..down_segs.len() {
         let (fh, fl, fb) = down_segs[i - 1];
-        let (sh, sl, _) = down_segs[i];
+        let (sh, sl, sb) = down_segs[i];
         if (sh - sl) >= (fh - fl) * 1.618 && fh > sh {
+            band_points.push(BandPoint { value: sh, bar_index: sb });
+        } else if sh < fh && sl < fl {
             band_points.push(BandPoint { value: fh, bar_index: fb });
         }
     }
@@ -957,15 +969,17 @@ pub fn calc_seg_lower_band_case2(
     let mut up_segs: Vec<(f64, f64, usize)> = Vec::new();
     for &(start_idx, end_idx, is_up) in segments {
         if is_up {
-            up_segs.push((strokes[end_idx].end_price, strokes[start_idx].start_price, strokes[end_idx].end_bar));
+            up_segs.push((strokes[end_idx].end_price, strokes[start_idx].start_price, strokes[start_idx].start_bar));
         }
     }
     if up_segs.len() < 2 { return vec![]; }
     let mut band_points: Vec<BandPoint> = Vec::new();
     for i in 1..up_segs.len() {
         let (fh, fl, fb) = up_segs[i - 1];
-        let (sh, sl, _) = up_segs[i];
+        let (sh, sl, sb) = up_segs[i];
         if (sh - sl) >= (fh - fl) * 1.618 && fl < sl {
+            band_points.push(BandPoint { value: sl, bar_index: sb });
+        } else if sh > fh && sl > fl {
             band_points.push(BandPoint { value: fl, bar_index: fb });
         }
     }
@@ -1295,10 +1309,12 @@ pub fn calc_bigseg_upper_band_case2(
     let mut band_points: Vec<BandPoint> = Vec::new();
     for i in 1..down_count {
         let (first_high, first_low, first_bar) = down_big[i - 1];
-        let (second_high, second_low, _) = down_big[i];
+        let (second_high, second_low, second_bar) = down_big[i];
         let first_space = first_high - first_low;
         let second_space = second_high - second_low;
         if second_space >= first_space * 1.618 && first_high > second_high {
+            band_points.push(BandPoint { value: second_high, bar_index: second_bar });
+        } else if second_high < first_high && second_low < first_low {
             band_points.push(BandPoint { value: first_high, bar_index: first_bar });
         }
     }
@@ -1319,7 +1335,7 @@ pub fn calc_bigseg_lower_band_case2(
                 (segments.get(start_seg), segments.get(end_seg))
             {
                 if let (Some(start_s), Some(end_s)) = (strokes.get(start_stroke_idx), strokes.get(end_stroke)) {
-                    up_big.push((end_s.end_price, start_s.start_price, end_s.end_bar));
+                    up_big.push((end_s.end_price, start_s.start_price, start_s.start_bar));
                 }
             }
         }
@@ -1329,10 +1345,12 @@ pub fn calc_bigseg_lower_band_case2(
     let mut band_points: Vec<BandPoint> = Vec::new();
     for i in 1..up_count {
         let (first_high, first_low, first_bar) = up_big[i - 1];
-        let (second_high, second_low, _) = up_big[i];
+        let (second_high, second_low, second_bar) = up_big[i];
         let first_space = first_high - first_low;
         let second_space = second_high - second_low;
         if second_space >= first_space * 1.618 && first_low < second_low {
+            band_points.push(BandPoint { value: second_low, bar_index: second_bar });
+        } else if second_high > first_high && second_low > first_low {
             band_points.push(BandPoint { value: first_low, bar_index: first_bar });
         }
     }

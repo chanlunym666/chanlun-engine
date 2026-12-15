@@ -132,14 +132,66 @@ fn build_big_markers(
     pm.extend(guidao::detect_bigseg_cf_sell_markers_stop(sups, bigs, segs, strokes, &buc1, &ub, &db, &tm_sell_bars));
     // 宿主撤回过滤: 撤回后标记 = 输出标记
     let rf = guidao::apply_sup_retreat_filter(sups, bigs, segs, strokes, sm, tm, pm, vec![]);
-    // 大一买/大一卖 (独立检测, 不套用撤回过滤; 层参数与管线同源)
+    // 大一买/大一卖 (独立检测; 同级其它买卖点按方向排除同 bar 去重)
+    let (excl_buy, excl_sell) = build_first_exclude_sets_mt4(
+        sups, bigs, segs, strokes, highs, lows, levels_cases,
+        &rf.second_markers, &rf.third_markers, &rf.plus_markers,
+    );
     let mut first = chanlun_lean_lib::zhongshu::detect_bigseg_first_buy_markers(
-        strokes, segs, bigs, levels_cases,
+        strokes, segs, bigs, levels_cases, &excl_buy,
     );
     first.extend(chanlun_lean_lib::zhongshu::detect_bigseg_first_sell_markers(
-        strokes, segs, bigs, levels_cases,
+        strokes, segs, bigs, levels_cases, &excl_sell,
     ));
     (rf.second_markers, rf.third_markers, rf.plus_markers, first)
+}
+
+/// 构造大一买/大一卖的排除 bar 集: 同级其它买卖点按方向分买/卖两列, 高级族就地重算。
+#[allow(clippy::too_many_arguments)]
+fn build_first_exclude_sets_mt4(
+    sups: &[(usize, usize, bool)],
+    bigs: &[(usize, usize, bool)],
+    segs: &[(usize, usize, bool)],
+    strokes: &[chanlun_lean_lib::Stroke],
+    highs: &[f64],
+    lows: &[f64],
+    levels_cases: chanlun_lean_lib::StrokeCases,
+    big_second: &[chanlun_lean_lib::SecondMarker],
+    big_third: &[chanlun_lean_lib::zhongshu::BigSegThirdMarker],
+    big_plus: &[chanlun_lean_lib::guidao::SecondPlusOneMarker],
+) -> (Vec<usize>, Vec<usize>) {
+    let mut buy: Vec<usize> = Vec::new();
+    let mut sell: Vec<usize> = Vec::new();
+    fn push(v: &mut Vec<usize>, b: usize) { v.push(b); }
+
+    for m in &chanlun_lean_lib::zhongshu::detect_superior_first_buy_markers(strokes, segs, bigs, sups, levels_cases) { push(&mut buy, m.bar_index); }
+    for m in &chanlun_lean_lib::zhongshu::detect_superior_first_sell_markers(strokes, segs, bigs, sups, levels_cases) { push(&mut sell, m.bar_index); }
+
+    let mut ssm = chanlun_lean_lib::detect_superior_second_buy_markers(strokes, segs, bigs, sups);
+    ssm.extend(chanlun_lean_lib::detect_superior_second_sell_markers(strokes, segs, bigs, sups));
+    let szs = chanlun_lean_lib::zhongshu::superior_zhongshu_set(sups, bigs, segs, strokes);
+    let mut stm = chanlun_lean_lib::zhongshu::detect_superior_third_marks(sups, bigs, segs, strokes, &szs, highs, lows);
+    let sup3n_all = chanlun_lean_lib::zhongshu::superior_3n_marks_all_zhongshu(sups, bigs, segs, strokes, highs, lows);
+    for m in sup3n_all.iter().filter(|m| m.order == 0) {
+        if !stm.iter().any(|t| t.bar_index == m.bar_index && t.is_buy == m.is_buy) {
+            stm.push(chanlun_lean_lib::zhongshu::BigSegThirdMarker { bar_index: m.bar_index, price: m.price, is_buy: m.is_buy });
+        }
+    }
+    let sup3_buy_bars: Vec<usize> = stm.iter().filter(|m| m.is_buy).map(|m| m.bar_index).collect();
+    let sup3_sell_bars: Vec<usize> = stm.iter().filter(|m| !m.is_buy).map(|m| m.bar_index).collect();
+    let mut spm = chanlun_lean_lib::detect_superior_cf_buy_markers_stop(strokes, segs, bigs, sups, &sup3_buy_bars);
+    spm.extend(chanlun_lean_lib::detect_superior_cf_sell_markers_stop(strokes, segs, bigs, sups, &sup3_sell_bars));
+    let sup_ret = chanlun_lean_lib::zhongshu::apply_sup2_retreat_filter(sups, bigs, segs, strokes, ssm, stm, spm);
+    for m in &sup_ret.superior_second_markers { push(if m.is_buy { &mut buy } else { &mut sell }, m.bar_index); }
+    for m in &sup_ret.superior_third_markers { push(if m.is_buy { &mut buy } else { &mut sell }, m.bar_index); }
+    for m in &sup_ret.superior_plus_markers { push(if m.is_buy { &mut buy } else { &mut sell }, m.bar_index); }
+    for m in sup3n_all.iter().filter(|m| m.order >= 1) { push(if m.is_buy { &mut buy } else { &mut sell }, m.bar_index); }
+
+    for m in big_second { push(if m.is_buy { &mut buy } else { &mut sell }, m.bar_index); }
+    for m in big_plus { push(if m.is_buy { &mut buy } else { &mut sell }, m.bar_index); }
+    for m in big_third { push(if m.is_buy { &mut buy } else { &mut sell }, m.bar_index); }
+
+    (buy, sell)
 }
 
 /// 高级段买卖点族 (高二买/高二卖 + 高2+N买/卖 + 高三买/高3卖 + 高一买/高一卖)

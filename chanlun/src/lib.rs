@@ -1309,17 +1309,16 @@ pub fn process_superior_superior_segments_with_cases(
 }
 
 #[inline]
-fn host_case2_ok(host_parts_proj: &[Stroke], host_start: usize) -> bool {
-    match host_parts_proj.get(host_start) {
-        Some(h) => {
-            if h.is_up {
-                check_up_segment_case2(host_parts_proj, host_start).0
-            } else {
-                check_down_segment_case2(host_parts_proj, host_start).0
-            }
-        }
-        None => false,
-    }
+fn host_case2_ok(host_parts_proj: &[Stroke], host_start: usize, host_end: usize) -> bool {
+    let Some(h) = host_parts_proj.get(host_start) else {
+        return false;
+    };
+    let (ok, c2_end) = if h.is_up {
+        check_up_segment_case2(host_parts_proj, host_start)
+    } else {
+        check_down_segment_case2(host_parts_proj, host_start)
+    };
+    ok && c2_end <= host_end
 }
 
 pub(crate) fn resolve_sup_end_point(
@@ -1380,11 +1379,15 @@ pub(crate) fn resolve_stroke_start_point(stroke_idx: usize, strokes: &[Stroke]) 
 
 pub const SECOND_RETRACE_MIN: f64 = 0.75;
 
+/// 历史口径（二买门）：`(C − B) ≥ (A − B) × 0.75`。
+#[allow(dead_code)]
 #[inline]
 fn second_gate_buy(b: f64, a: f64, c: f64) -> bool {
     a > b && (c - b) >= (a - b) * SECOND_RETRACE_MIN
 }
 
+/// 历史口径（空头镜像，二卖门）：`(B − C) ≥ (B − A) × 0.75`。
+#[allow(dead_code)]
 #[inline]
 fn second_gate_sell(b: f64, a: f64, c: f64) -> bool {
     b > a && (b - c) >= (b - a) * SECOND_RETRACE_MIN
@@ -1404,17 +1407,13 @@ pub fn detect_second_buy_markers(
     bigs: &[(usize, usize, bool)],
     sups: &[(usize, usize, bool)],
 ) -> Vec<SecondMarker> {
-    
-
-
-    
+    // 门槛与高二买同款 —— `sups.len() < 3` 放宽为 `sups.is_empty()` (只需 1 个向下高级段,
+    // 其终点 B + 周围大段 A/C/D 即构成 // 结构); 旧门槛在数据窗口较小 (高级段<3) 时整体
     if sups.is_empty() { return vec![]; }
 
-
-    
-
-    
-
+    // 宿主段部件投影 (宿主 case2 确认门用): 大段序列 → 虚拟笔 —— **线段级**解析起/终价
+    //  当**大段索引**用 → bigs[si] 取错行/越界 → `unwrap_or((0, 0.0))` 起点价归 0 → 宿主门误判,
+    //  口径与 线二买/线二卖 的 seg_proj 一致: 部件层级用**该层的段级解析**。)
     let big_proj: Vec<Stroke> = bigs
         .iter()
         .map(|&(si, ei, is_up)| {
@@ -1425,51 +1424,31 @@ pub fn detect_second_buy_markers(
         .collect();
     let mut markers: Vec<SecondMarker> = Vec::new();
 
+    //    bar 极值价门 [`second_bar_gate`]（比较 bar 承载的极值价，不是价格比例）。
+    //    部件序列 = 大段（按大段索引 k 解析起/终价，避免"投影错位"）。
+    let parts: Vec<(bool, f64, f64)> = (0..bigs.len())
+        .map(|k| {
+            let up = bigs[k].2;
+            let sp = resolve_sup_start_point(k, bigs, segs, strokes).map(|(_, p)| p).unwrap_or(0.0);
+            let ep = resolve_sup_end_point(k, bigs, segs, strokes).map(|(_, p)| p).unwrap_or(0.0);
+            (up, sp, ep)
+        })
+        .collect();
+
     for &(sup_start, ei, is_up) in sups {
-        if is_up { continue; } 
-        
-        if !host_case2_ok(&big_proj, sup_start) { continue; }
+        if is_up { continue; }
+        if !host_case2_ok(&big_proj, sup_start, ei) { continue; }
 
-
+        // B = 向下高级段终点 (低点); ei 是大段索引
         let Some((_, b_price)) = resolve_sup_end_point(ei, bigs, segs, strokes) else { continue; };
 
-
-        let mut a_price: Option<f64> = None;
-        for k in (0..ei).rev() {
-            if bigs[k].2 {
-                a_price = resolve_sup_end_point(k, bigs, segs, strokes).map(|(_, p)| p);
-                break;
-            }
-        }
-        if let Some(a_price) = a_price {
-
-            let mut c_idx: usize = 0;
-            let mut c_ok = false;
-            for k in ei + 1..bigs.len() {
-                if bigs[k].2 {
-                    if let Some((_, price)) = resolve_sup_end_point(k, bigs, segs, strokes) {
-                        if second_gate_buy(b_price, a_price, price) {
-                            c_idx = k;
-                            c_ok = true;
-                        }
-                    }
-                    break;
-                }
-            }
-            if c_ok {
-
-                for k in c_idx + 1..bigs.len() {
-                    if !bigs[k].2 {
-                        if let Some((bar, price)) = resolve_sup_end_point(k, bigs, segs, strokes) {
-                            if price > b_price {
-                                let marker = SecondMarker { bar_index: bar, price, is_buy: true };
-                                if !markers.contains(&marker) {
-                                    markers.push(marker);
-                                }
-                            }
-                        }
-                        break;
-                    }
+        if let Some(d_idx) = second_bar_gate(&parts, ei, true) {
+            let (bar, price) = resolve_sup_end_point(d_idx, bigs, segs, strokes).unwrap_or((0, 0.0));
+            // D 回试不创新低
+            if price > b_price {
+                let marker = SecondMarker { bar_index: bar, price, is_buy: true };
+                if !markers.contains(&marker) {
+                    markers.push(marker);
                 }
             }
         }
@@ -1484,12 +1463,9 @@ pub fn detect_second_sell_markers(
     bigs: &[(usize, usize, bool)],
     sups: &[(usize, usize, bool)],
 ) -> Vec<SecondMarker> {
-    
-    
     if sups.is_empty() { return vec![]; }
 
-
-    
+    // 宿主段部件投影 (宿主 case2 确认门用): 大段序列 → 虚拟笔 —— **线段级**解析起/终价
     let big_proj: Vec<Stroke> = bigs
         .iter()
         .map(|&(si, ei, is_up)| {
@@ -1500,51 +1476,29 @@ pub fn detect_second_sell_markers(
         .collect();
     let mut markers: Vec<SecondMarker> = Vec::new();
 
+    let parts: Vec<(bool, f64, f64)> = (0..bigs.len())
+        .map(|k| {
+            let up = bigs[k].2;
+            let sp = resolve_sup_start_point(k, bigs, segs, strokes).map(|(_, p)| p).unwrap_or(0.0);
+            let ep = resolve_sup_end_point(k, bigs, segs, strokes).map(|(_, p)| p).unwrap_or(0.0);
+            (up, sp, ep)
+        })
+        .collect();
+
     for &(sup_start, ei, is_up) in sups {
-        if !is_up { continue; } 
-        
-        if !host_case2_ok(&big_proj, sup_start) { continue; }
+        if !is_up { continue; }
+        if !host_case2_ok(&big_proj, sup_start, ei) { continue; }
 
-
+        // B = 向上高级段终点 (高点); ei 是大段索引
         let Some((_, b_price)) = resolve_sup_end_point(ei, bigs, segs, strokes) else { continue; };
 
-
-        let mut a_price: Option<f64> = None;
-        for k in (0..ei).rev() {
-            if !bigs[k].2 {
-                a_price = resolve_sup_end_point(k, bigs, segs, strokes).map(|(_, p)| p);
-                break;
-            }
-        }
-        if let Some(a_price) = a_price {
-
-            let mut c_idx: usize = 0;
-            let mut c_ok = false;
-            for k in ei + 1..bigs.len() {
-                if !bigs[k].2 {
-                    if let Some((_, price)) = resolve_sup_end_point(k, bigs, segs, strokes) {
-                        if second_gate_sell(b_price, a_price, price) {
-                            c_idx = k;
-                            c_ok = true;
-                        }
-                    }
-                    break;
-                }
-            }
-            if c_ok {
-
-                for k in c_idx + 1..bigs.len() {
-                    if bigs[k].2 {
-                        if let Some((bar, price)) = resolve_sup_end_point(k, bigs, segs, strokes) {
-                            if price < b_price {
-                                let marker = SecondMarker { bar_index: bar, price, is_buy: false };
-                                if !markers.contains(&marker) {
-                                    markers.push(marker);
-                                }
-                            }
-                        }
-                        break;
-                    }
+        if let Some(d_idx) = second_bar_gate(&parts, ei, false) {
+            let (bar, price) = resolve_sup_end_point(d_idx, bigs, segs, strokes).unwrap_or((0, 0.0));
+            // D 回试不创新高
+            if price < b_price {
+                let marker = SecondMarker { bar_index: bar, price, is_buy: false };
+                if !markers.contains(&marker) {
+                    markers.push(marker);
                 }
             }
         }
@@ -1570,14 +1524,11 @@ pub fn detect_superior_second_buy_markers(
     bigs: &[(usize, usize, bool)],
     sups: &[(usize, usize, bool)],
 ) -> Vec<SecondMarker> {
-    
     let sup2s = process_superior_superior_segments(strokes, segs, bigs, sups);
-    
-
-    
+    // (其终点 B + 周围高级段 A/C/D 即构成 // 结构); 旧门槛在数据窗口较小 (高高级段<3)
     if sup2s.is_empty() { return vec![]; }
 
-
+    // 宿主段部件投影 (宿主 case2 确认门用): 高级段序列 → 虚拟笔 (价格经 大段→线段→笔 解析)
     let sup_proj: Vec<Stroke> = sups
         .iter()
         .map(|&(si, ei, is_up)| {
@@ -1588,51 +1539,35 @@ pub fn detect_superior_second_buy_markers(
         .collect();
     let mut markers: Vec<SecondMarker> = Vec::new();
 
+    //    部件序列 = 高级段（sups[k].1 = 该高级段终点的大段索引），起价由相邻段终点解析。
+    let parts: Vec<(bool, f64, f64)> = (0..sups.len())
+        .map(|k| {
+            let up = sups[k].2;
+            let ep = resolve_sup_end_point(sups[k].1, bigs, segs, strokes).map(|(_, p)| p).unwrap_or(0.0);
+            let sp = if k > 0 {
+                resolve_sup_end_point(sups[k - 1].1, bigs, segs, strokes).map(|(_, p)| p).unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            (up, sp, ep)
+        })
+        .collect();
+
     for &(si, ei, is_up) in &sup2s {
-        if is_up { continue; } 
-        
-        if !host_case2_ok(&sup_proj, si) { continue; }
+        if is_up { continue; }
+        if !host_case2_ok(&sup_proj, si, ei) { continue; }
 
-
+        // B = 向下高高级段终点 (低点); ei 是高级段索引
         let Some((_, b_price)) = resolve_sup2_end_point(ei, sups, bigs, segs, strokes) else { continue; };
 
+        let Some(d_idx) = second_bar_gate(&parts, ei, true) else { continue; };
 
-        let mut a_price: Option<f64> = None;
-        for k in (0..ei).rev() {
-            if sups[k].2 {
-                a_price = resolve_sup_end_point(sups[k].1, bigs, segs, strokes).map(|(_, p)| p);
-                break;
-            }
-        }
-        if let Some(a_price) = a_price {
-
-            let mut c_idx: usize = 0;
-            let mut c_ok = false;
-            for k in ei + 1..sups.len() {
-                if sups[k].2 {
-                    if let Some((_, price)) = resolve_sup_end_point(sups[k].1, bigs, segs, strokes) {
-                        if second_gate_buy(b_price, a_price, price) {
-                            c_idx = k;
-                            c_ok = true;
-                        }
-                    }
-                    break;
-                }
-            }
-            if c_ok {
-
-                for k in c_idx + 1..sups.len() {
-                    if !sups[k].2 {
-                        if let Some((bar, price)) = resolve_sup_end_point(sups[k].1, bigs, segs, strokes) {
-                            if price > b_price {
-                                let marker = SecondMarker { bar_index: bar, price, is_buy: true };
-                                if !markers.contains(&marker) {
-                                    markers.push(marker);
-                                }
-                            }
-                        }
-                        break;
-                    }
+        // D 回试不创新低 → 标记"高二买"
+        if let Some((bar, price)) = resolve_sup_end_point(sups[d_idx].1, bigs, segs, strokes) {
+            if price > b_price {
+                let marker = SecondMarker { bar_index: bar, price, is_buy: true };
+                if !markers.contains(&marker) {
+                    markers.push(marker);
                 }
             }
         }
@@ -1647,12 +1582,10 @@ pub fn detect_superior_second_sell_markers(
     bigs: &[(usize, usize, bool)],
     sups: &[(usize, usize, bool)],
 ) -> Vec<SecondMarker> {
-    
     let sup2s = process_superior_superior_segments(strokes, segs, bigs, sups);
-    
     if sup2s.is_empty() { return vec![]; }
 
-
+    // 宿主段部件投影 (宿主 case2 确认门用): 高级段序列 → 虚拟笔 (价格经 大段→线段→笔 解析)
     let sup_proj: Vec<Stroke> = sups
         .iter()
         .map(|&(si, ei, is_up)| {
@@ -1663,51 +1596,34 @@ pub fn detect_superior_second_sell_markers(
         .collect();
     let mut markers: Vec<SecondMarker> = Vec::new();
 
+    let parts: Vec<(bool, f64, f64)> = (0..sups.len())
+        .map(|k| {
+            let up = sups[k].2;
+            let ep = resolve_sup_end_point(sups[k].1, bigs, segs, strokes).map(|(_, p)| p).unwrap_or(0.0);
+            let sp = if k > 0 {
+                resolve_sup_end_point(sups[k - 1].1, bigs, segs, strokes).map(|(_, p)| p).unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            (up, sp, ep)
+        })
+        .collect();
+
     for &(si, ei, is_up) in &sup2s {
-        if !is_up { continue; } 
-        
-        if !host_case2_ok(&sup_proj, si) { continue; }
+        if !is_up { continue; }
+        if !host_case2_ok(&sup_proj, si, ei) { continue; }
 
-
+        // B = 向上高高级段终点 (高点); ei 是高级段索引
         let Some((_, b_price)) = resolve_sup2_end_point(ei, sups, bigs, segs, strokes) else { continue; };
 
+        let Some(d_idx) = second_bar_gate(&parts, ei, false) else { continue; };
 
-        let mut a_price: Option<f64> = None;
-        for k in (0..ei).rev() {
-            if !sups[k].2 {
-                a_price = resolve_sup_end_point(sups[k].1, bigs, segs, strokes).map(|(_, p)| p);
-                break;
-            }
-        }
-        if let Some(a_price) = a_price {
-
-            let mut c_idx: usize = 0;
-            let mut c_ok = false;
-            for k in ei + 1..sups.len() {
-                if !sups[k].2 {
-                    if let Some((_, price)) = resolve_sup_end_point(sups[k].1, bigs, segs, strokes) {
-                        if second_gate_sell(b_price, a_price, price) {
-                            c_idx = k;
-                            c_ok = true;
-                        }
-                    }
-                    break;
-                }
-            }
-            if c_ok {
-
-                for k in c_idx + 1..sups.len() {
-                    if sups[k].2 {
-                        if let Some((bar, price)) = resolve_sup_end_point(sups[k].1, bigs, segs, strokes) {
-                            if price < b_price {
-                                let marker = SecondMarker { bar_index: bar, price, is_buy: false };
-                                if !markers.contains(&marker) {
-                                    markers.push(marker);
-                                }
-                            }
-                        }
-                        break;
-                    }
+        // D 回试不创新高 → 标记"高二卖"
+        if let Some((bar, price)) = resolve_sup_end_point(sups[d_idx].1, bigs, segs, strokes) {
+            if price < b_price {
+                let marker = SecondMarker { bar_index: bar, price, is_buy: false };
+                if !markers.contains(&marker) {
+                    markers.push(marker);
                 }
             }
         }
@@ -2339,8 +2255,7 @@ pub fn detect_seg_second_buy_markers(
     if big_segments.is_empty() { return vec![]; }
 
     // 宿主段部件投影 (宿主 case2 确认门用): **线段序列** → 虚拟笔 (宿主 = 大段, 部件 = 线段)
-    // ⚠️ 线段行的 (si, ei) 是**笔索引**, 必须用**笔级**解析 ` 把笔索引当**线段索引**用 → segments[si]
-    //   越界归 0 (实测样本中多数行越界) → 宿主门通过 11/151 vs 正确 133/151,
+    //   `resolve_seg_start_point(si, segments, strokes)` 把笔索引当**线段索引**用 → segments[si]
     //   线二买被大量误杀)
     let seg_proj: Vec<Stroke> = segments
         .iter()
@@ -2352,17 +2267,24 @@ pub fn detect_seg_second_buy_markers(
         .collect();
     let mut markers: Vec<SecondMarker> = Vec::new();
 
-    for &(big_start, seg_end, is_up) in big_segments {
-        if is_up { continue; } // 只处理向下大段
-        // 宿主 case2 确认门 : 宿主大段 case2 不成立即否决, 不向左退
-        if !host_case2_ok(&seg_proj, big_start) { continue; }
+    //    部件序列 = 线段（按线段索引解析起/终价）；段数要求不变（A/B/C/D 四段）。
+    let parts: Vec<(bool, f64, f64)> = (0..segments.len())
+        .map(|k| {
+            let up = segments[k].2;
+            let sp = resolve_seg_start_point(k, segments, strokes).map(|(_, p)| p).unwrap_or(0.0);
+            let ep = resolve_seg_end_point(k, segments, strokes).map(|(_, p)| p).unwrap_or(0.0);
+            (up, sp, ep)
+        })
+        .collect();
 
-        // 锚点解析 A/C/D (B = 向下大段终点低点; seg_end 是线段索引) —— 线段级二买/二卖锚点单一真源
-        // (多头侧调用方改调本函数, 线二买侧逻辑不变)
+    for &(big_start, seg_end, is_up) in big_segments {
+        if is_up { continue; }
+        if !host_case2_ok(&seg_proj, big_start, seg_end) { continue; }
+
         let Some(an) = seg2_anchor_up(segments, strokes, seg_end) else { continue; };
 
-        // C 回补门: (C − B) ≥ (A − B) × 0.75 (含 A > B 前提)
-        if !second_gate_buy(an.b_price, an.a_price, an.c_price) { continue; }
+        // 判定位置与原门完全同位（锚点解析之后、D 回试确认之前）。
+        if second_bar_gate(&parts, seg_end, true).is_none() { continue; }
 
         // D = C 之后第一条向下线段终点 (回试, 需 > B 不创新低) → 标记"线二买"
         if an.d_price > an.b_price {
@@ -2385,7 +2307,6 @@ pub fn detect_seg_second_sell_markers(
     if big_segments.is_empty() { return vec![]; }
 
     // 宿主段部件投影 (宿主 case2 确认门用): **线段序列** → 虚拟笔 (宿主 = 大段, 部件 = 线段)
-    // ⚠️ 线段行的 (si, ei) 是**笔索引** → 必须用笔级解析 
     let seg_proj: Vec<Stroke> = segments
         .iter()
         .map(|&(si, ei, is_up)| {
@@ -2396,17 +2317,22 @@ pub fn detect_seg_second_sell_markers(
         .collect();
     let mut markers: Vec<SecondMarker> = Vec::new();
 
-    for &(big_start, seg_end, is_up) in big_segments {
-        if !is_up { continue; } // 只处理向上大段
-        // 宿主 case2 确认门 : 宿主大段 case2 不成立即否决, 不向左退
-        if !host_case2_ok(&seg_proj, big_start) { continue; }
+    let parts: Vec<(bool, f64, f64)> = (0..segments.len())
+        .map(|k| {
+            let up = segments[k].2;
+            let sp = resolve_seg_start_point(k, segments, strokes).map(|(_, p)| p).unwrap_or(0.0);
+            let ep = resolve_seg_end_point(k, segments, strokes).map(|(_, p)| p).unwrap_or(0.0);
+            (up, sp, ep)
+        })
+        .collect();
 
-        // 锚点解析 A/C/D (B = 向上大段终点高点; seg_end 是线段索引) —— 空头镜像同一真源
-        // (空头侧调用方改调本函数, 线二卖侧逻辑不变)
+    for &(big_start, seg_end, is_up) in big_segments {
+        if !is_up { continue; }
+        if !host_case2_ok(&seg_proj, big_start, seg_end) { continue; }
+
         let Some(an) = seg2_anchor_down(segments, strokes, seg_end) else { continue; };
 
-        // C 回补门 (空头镜像): (B − C) ≥ (B − A) × 0.75 (含 B > A 前提)
-        if !second_gate_sell(an.b_price, an.a_price, an.c_price) { continue; }
+        if second_bar_gate(&parts, seg_end, false).is_none() { continue; }
 
         // D = C 之后第一条向上线段终点 (回试, 需 < B 不创新高) → 标记"线二卖"
         if an.d_price < an.b_price {
@@ -2433,52 +2359,29 @@ pub fn detect_stroke_second_buy_markers(
 
     let mut markers: Vec<SecondMarker> = Vec::new();
 
+    //    笔级 parts = 笔序列本身（起/终价直接取笔的 start_price/end_price）。
+    let parts: Vec<(bool, f64, f64)> = strokes
+        .iter()
+        .map(|s| (s.is_up, s.start_price, s.end_price))
+        .collect();
+
     for &(seg_start_idx, seg_end, is_up) in segments {
-        if is_up { continue; } // 只处理向下线段
-        // 宿主 case2 确认门 : 宿主线段 case2 不成立即否决, 不向左退
+        if is_up { continue; }
         // (线段是该层最低一段, 其部件序列 = 笔序列本身, 无需投影)
-        if !host_case2_ok(strokes, seg_start_idx) { continue; }
+        if !host_case2_ok(strokes, seg_start_idx, seg_end) { continue; }
 
         // B = 向下线段终点 (低点); seg_end 是笔索引
         let Some((_, b_price)) = resolve_stroke_end_point(seg_end, strokes) else { continue; };
 
-        // A = B 左侧最近向上笔终点
-        let mut a_price: Option<f64> = None;
-        for k in (0..seg_end).rev() {
-            if strokes[k].is_up {
-                a_price = resolve_stroke_end_point(k, strokes).map(|(_, p)| p);
-                break;
-            }
-        }
-        if let Some(a_price) = a_price {
-            // C = B 右侧最近向上笔终点 (需 (C−B)/(A−B) ≥ 0.75)
-            let mut c_idx: usize = 0;
-            let mut c_ok = false;
-            for k in seg_end + 1..strokes.len() {
-                if strokes[k].is_up {
-                    if let Some((_, price)) = resolve_stroke_end_point(k, strokes) {
-                        if second_gate_buy(b_price, a_price, price) {
-                            c_idx = k;
-                            c_ok = true;
-                        }
-                    }
-                    break;
-                }
-            }
-            if c_ok {
-                // D = C 之后第一个向下笔 (回试, 需 > B 不创新低) → 标记"笔二买"
-                for k in c_idx + 1..strokes.len() {
-                    if !strokes[k].is_up {
-                        if let Some((bar, price)) = resolve_stroke_end_point(k, strokes) {
-                            if price > b_price {
-                                let marker = SecondMarker { bar_index: bar, price, is_buy: true };
-                                if !markers.contains(&marker) {
-                                    markers.push(marker);
-                                }
-                            }
-                        }
-                        break;
-                    }
+        // D 的位置也由 bar 门一并定位（parts[seg_end] 之后第一条同向笔）。
+        let Some(d_idx) = second_bar_gate(&parts, seg_end, true) else { continue; };
+
+        // D 回试不创新低 → 标记"笔二买"
+        if let Some((bar, price)) = resolve_stroke_end_point(d_idx, strokes) {
+            if price > b_price {
+                let marker = SecondMarker { bar_index: bar, price, is_buy: true };
+                if !markers.contains(&marker) {
+                    markers.push(marker);
                 }
             }
         }
@@ -2496,51 +2399,26 @@ pub fn detect_stroke_second_sell_markers(
 
     let mut markers: Vec<SecondMarker> = Vec::new();
 
+    let parts: Vec<(bool, f64, f64)> = strokes
+        .iter()
+        .map(|s| (s.is_up, s.start_price, s.end_price))
+        .collect();
+
     for &(seg_start_idx, seg_end, is_up) in segments {
-        if !is_up { continue; } // 只处理向上线段
-        // 宿主 case2 确认门 : 宿主线段 case2 不成立即否决, 不向左退
-        if !host_case2_ok(strokes, seg_start_idx) { continue; }
+        if !is_up { continue; }
+        if !host_case2_ok(strokes, seg_start_idx, seg_end) { continue; }
 
         // B = 向上线段终点 (高点); seg_end 是笔索引
         let Some((_, b_price)) = resolve_stroke_end_point(seg_end, strokes) else { continue; };
 
-        // A = B 左侧最近向下笔终点
-        let mut a_price: Option<f64> = None;
-        for k in (0..seg_end).rev() {
-            if !strokes[k].is_up {
-                a_price = resolve_stroke_end_point(k, strokes).map(|(_, p)| p);
-                break;
-            }
-        }
-        if let Some(a_price) = a_price {
-            // C = B 右侧最近向下笔终点 (需 (B−C)/(B−A) ≥ 0.75)
-            let mut c_idx: usize = 0;
-            let mut c_ok = false;
-            for k in seg_end + 1..strokes.len() {
-                if !strokes[k].is_up {
-                    if let Some((_, price)) = resolve_stroke_end_point(k, strokes) {
-                        if second_gate_sell(b_price, a_price, price) {
-                            c_idx = k;
-                            c_ok = true;
-                        }
-                    }
-                    break;
-                }
-            }
-            if c_ok {
-                // D = C 之后第一个向上笔 (回试, 需 < B 不创新高) → 标记"笔二卖"
-                for k in c_idx + 1..strokes.len() {
-                    if strokes[k].is_up {
-                        if let Some((bar, price)) = resolve_stroke_end_point(k, strokes) {
-                            if price < b_price {
-                                let marker = SecondMarker { bar_index: bar, price, is_buy: false };
-                                if !markers.contains(&marker) {
-                                    markers.push(marker);
-                                }
-                            }
-                        }
-                        break;
-                    }
+        let Some(d_idx) = second_bar_gate(&parts, seg_end, false) else { continue; };
+
+        // D 回试不创新高 → 标记"笔二卖"
+        if let Some((bar, price)) = resolve_stroke_end_point(d_idx, strokes) {
+            if price < b_price {
+                let marker = SecondMarker { bar_index: bar, price, is_buy: false };
+                if !markers.contains(&marker) {
+                    markers.push(marker);
                 }
             }
         }
@@ -2549,3 +2427,20 @@ pub fn detect_stroke_second_sell_markers(
     markers
 }
 
+
+
+fn second_bar_gate(parts: &[(bool, f64, f64)], b_idx: usize, buy: bool) -> Option<usize> {
+    let (b_up, _, _) = *parts.get(b_idx)?;
+    if b_up == buy { return None; }
+    // 倒三 = B 左侧最近同向段；不足则用 B 自身（边界：宿主即倒三）
+    let prev_same_end = (0..b_idx)
+        .rev()
+        .find(|&k| parts[k].0 == b_up)
+        .map(|k| parts[k].2)
+        .unwrap_or(parts[b_idx].2);
+    let c_idx = (b_idx + 1..parts.len()).find(|&k| parts[k].0 != b_up)?;
+    let d_idx = (c_idx + 1..parts.len()).find(|&k| parts[k].0 == b_up)?;
+    let d_start = parts[d_idx].1;
+    let ok = if buy { d_start > prev_same_end } else { d_start < prev_same_end };
+    ok.then_some(d_idx)
+}

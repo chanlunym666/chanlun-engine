@@ -760,14 +760,68 @@ fn build_big_markers(
     pm.extend(guidao::detect_bigseg_cf_sell_markers_stop(sups, bigs, segs, strokes, &buc1, &ub, &db, &tm_sell_bars));
     // 宿主撤回过滤: 撤回后标记 = 输出标记
     let rf = guidao::apply_sup_retreat_filter(sups, bigs, segs, strokes, sm, tm, pm, vec![]);
-    // 大一买/大一卖 (独立检测, 不套用撤回过滤; 层参数与管线同源)
+    // 大一买/大一卖 (独立检测与同级其它买卖点按 bar 去重; 层参数与管线同源)
+    let (excl_buy, excl_sell) = build_first_exclude_sets_tdx(
+        sups, bigs, segs, strokes, highs, lows, levels_cases,
+        &rf.second_markers, &rf.third_markers, &rf.plus_markers,
+    );
     let mut first = chanlun_lean_lib::zhongshu::detect_bigseg_first_buy_markers(
-        strokes, segs, bigs, levels_cases,
+        strokes, segs, bigs, levels_cases, &excl_buy,
     );
     first.extend(chanlun_lean_lib::zhongshu::detect_bigseg_first_sell_markers(
-        strokes, segs, bigs, levels_cases,
+        strokes, segs, bigs, levels_cases, &excl_sell,
     ));
     (rf.second_markers, rf.third_markers, rf.plus_markers, first)
+}
+
+/// 构造大一买/大一卖的排除 bar 集: 同级其它买卖点按方向分买/卖两列, 高级族就地重算。
+#[allow(clippy::too_many_arguments)]
+fn build_first_exclude_sets_tdx(
+    sups: &[(usize, usize, bool)],
+    bigs: &[(usize, usize, bool)],
+    segs: &[(usize, usize, bool)],
+    strokes: &[chanlun_lean_lib::Stroke],
+    highs: &[f64],
+    lows: &[f64],
+    levels_cases: chanlun_lean_lib::StrokeCases,
+    big_second: &[chanlun_lean_lib::SecondMarker],
+    big_third: &[chanlun_lean_lib::zhongshu::BigSegThirdMarker],
+    big_plus: &[chanlun_lean_lib::guidao::SecondPlusOneMarker],
+) -> (Vec<usize>, Vec<usize>) {
+    let mut buy: Vec<usize> = Vec::new();
+    let mut sell: Vec<usize> = Vec::new();
+    fn push(v: &mut Vec<usize>, b: usize) { v.push(b); }
+
+    // 高级族 (就地重算)
+    for m in &chanlun_lean_lib::zhongshu::detect_superior_first_buy_markers(strokes, segs, bigs, sups, levels_cases) { push(&mut buy, m.bar_index); }
+    for m in &chanlun_lean_lib::zhongshu::detect_superior_first_sell_markers(strokes, segs, bigs, sups, levels_cases) { push(&mut sell, m.bar_index); }
+
+    let mut ssm = chanlun_lean_lib::detect_superior_second_buy_markers(strokes, segs, bigs, sups);
+    ssm.extend(chanlun_lean_lib::detect_superior_second_sell_markers(strokes, segs, bigs, sups));
+    let szs = chanlun_lean_lib::zhongshu::superior_zhongshu_set(sups, bigs, segs, strokes);
+    let mut stm = chanlun_lean_lib::zhongshu::detect_superior_third_marks(sups, bigs, segs, strokes, &szs, highs, lows);
+    let sup3n_all = chanlun_lean_lib::zhongshu::superior_3n_marks_all_zhongshu(sups, bigs, segs, strokes, highs, lows);
+    for m in sup3n_all.iter().filter(|m| m.order == 0) {
+        if !stm.iter().any(|t| t.bar_index == m.bar_index && t.is_buy == m.is_buy) {
+            stm.push(chanlun_lean_lib::zhongshu::BigSegThirdMarker { bar_index: m.bar_index, price: m.price, is_buy: m.is_buy });
+        }
+    }
+    let sup3_buy_bars: Vec<usize> = stm.iter().filter(|m| m.is_buy).map(|m| m.bar_index).collect();
+    let sup3_sell_bars: Vec<usize> = stm.iter().filter(|m| !m.is_buy).map(|m| m.bar_index).collect();
+    let mut spm = chanlun_lean_lib::detect_superior_cf_buy_markers_stop(strokes, segs, bigs, sups, &sup3_buy_bars);
+    spm.extend(chanlun_lean_lib::detect_superior_cf_sell_markers_stop(strokes, segs, bigs, sups, &sup3_sell_bars));
+    let sup_ret = chanlun_lean_lib::zhongshu::apply_sup2_retreat_filter(sups, bigs, segs, strokes, ssm, stm, spm);
+    for m in &sup_ret.superior_second_markers { push(if m.is_buy { &mut buy } else { &mut sell }, m.bar_index); }
+    for m in &sup_ret.superior_third_markers { push(if m.is_buy { &mut buy } else { &mut sell }, m.bar_index); }
+    for m in &sup_ret.superior_plus_markers { push(if m.is_buy { &mut buy } else { &mut sell }, m.bar_index); }
+    for m in sup3n_all.iter().filter(|m| m.order >= 1) { push(if m.is_buy { &mut buy } else { &mut sell }, m.bar_index); }
+
+    // 大段族
+    for m in big_second { push(if m.is_buy { &mut buy } else { &mut sell }, m.bar_index); }
+    for m in big_plus { push(if m.is_buy { &mut buy } else { &mut sell }, m.bar_index); }
+    for m in big_third { push(if m.is_buy { &mut buy } else { &mut sell }, m.bar_index); }
+
+    (buy, sell)
 }
 
 // ── 高级段买卖点族 (高二买/高二卖 + 高2+N买/卖 + 高三买/高3卖 + 高一买/高一卖) ──
@@ -1342,8 +1396,8 @@ mod tests {
         ];
         let upper_c2 = guidao::calc_upper_band_case2(&ff_upper);
         assert_eq!(upper_c2.len(), 1, "upper Case2: expected 1 point");
-        assert_eq!(upper_c2[0].bar_index, 10);
-        assert!((upper_c2[0].value - 100.0).abs() < 0.001);
+        assert_eq!(upper_c2[0].bar_index, 30, "bar should be 倒一向下笔起点顶分型 bar=30");
+        assert!((upper_c2[0].value - 95.0).abs() < 0.001, "value should be 倒一向下笔起点高价=95");
 
         // 下轨Case2: 2个上升笔, 第二笔空间≥1.618×第一笔, first_low<second_low
         // 上升笔1: low=60 high=80 space=20, 上升笔2: low=65 high=100 space=35
@@ -1355,17 +1409,18 @@ mod tests {
         ];
         let lower_c2 = guidao::calc_lower_band_case2(&ff_lower);
         assert_eq!(lower_c2.len(), 1, "lower Case2: expected 1 point");
-        assert_eq!(lower_c2[0].bar_index, 20);
-        assert!((lower_c2[0].value - 60.0).abs() < 0.001);
+        assert_eq!(lower_c2[0].bar_index, 30, "bar should be 倒一向上笔起始底分型 bar=30");
+        assert!((lower_c2[0].value - 65.0).abs() < 0.001, "value should be 倒一向上笔起始低点=65");
 
-        // 负面验证: 空间不足1.618 → 不触发
+        // 负面验证: 空间不足1.618 **且** 不满足「优化2 放宽分支」→ 不触发
+        //     已不再构成"负面"；改为 95→85：空间 10 < 32.36，且低点 85 > 80 ⇒ 两条分支都不成立。）
         let ff_neg = vec![
             Fractal { price: 100.0, is_top: true,  bar_index: 10, merged_index: 0, time: 0 },
             Fractal { price: 80.0,  is_top: false, bar_index: 20, merged_index: 0, time: 0 },
             Fractal { price: 95.0,  is_top: true,  bar_index: 30, merged_index: 0, time: 0 },
-            Fractal { price: 75.0,  is_top: false, bar_index: 40, merged_index: 0, time: 0 },
+            Fractal { price: 85.0,  is_top: false, bar_index: 40, merged_index: 0, time: 0 },
         ];
-        // 下降笔1: space=20, 下降笔2: space=20 → 20 < 32.36 → 不触发
+        // 下降笔1: space=20, 下降笔2: space=10 → 10 < 32.36 → 不触发 (优化2 亦不成立)
         let upper_neg = guidao::calc_upper_band_case2(&ff_neg);
         assert_eq!(upper_neg.len(), 0, "negative Case2: expected 0 points");
 
@@ -1621,9 +1676,9 @@ mod tests {
         // 改: 下降线段1: 50→30 (空间20), 下降线段2: 45→10 (空间35 >= 20*1.618=32.36) → 扩张且 50>45
         let strokes_upper = vec![
             Stroke { start_price: 30.0, end_price: 50.0, start_bar: 0,  end_bar: 10, is_up: true },
-            Stroke { start_price: 50.0, end_price: 30.0, start_bar: 10, end_bar: 20, is_up: false }, // down_seg1: 50→30, 空间20
+            Stroke { start_price: 50.0, end_price: 30.0, start_bar: 10, end_bar: 20, is_up: false },
             Stroke { start_price: 30.0, end_price: 45.0, start_bar: 20, end_bar: 30, is_up: true },
-            Stroke { start_price: 45.0, end_price: 10.0, start_bar: 30, end_bar: 40, is_up: false }, // down_seg2: 45→10, 空间35
+            Stroke { start_price: 45.0, end_price: 10.0, start_bar: 30, end_bar: 40, is_up: false },
         ];
         let segs_upper = vec![
             (0, 0, true),  (1, 1, false),
@@ -1631,16 +1686,16 @@ mod tests {
         ];
         let upper_c2 = guidao::calc_seg_upper_band_case2(&segs_upper, &strokes_upper);
         assert_eq!(upper_c2.len(), 1, "upper Case2: expected 1 point");
-        assert_eq!(upper_c2[0].bar_index, 10, "bar should be down_seg1 start_bar=10");
-        assert!((upper_c2[0].value - 50.0).abs() < 0.001, "value should be down_seg1 high=50");
+        assert_eq!(upper_c2[0].bar_index, 30, "bar should be 倒一向下线段起点 bar=30");
+        assert!((upper_c2[0].value - 45.0).abs() < 0.001, "value should be 倒一向下线段起点高价=45");
 
         // === 下轨Case2: 上升线段1.618扩张 ===
         // 上升线段1: 10→30 (空间20), 上升线段2: 15→50 (空间35 >= 20*1.618=32.36) → 扩张且 10<15
         let strokes_lower = vec![
             Stroke { start_price: 30.0, end_price: 10.0, start_bar: 0,  end_bar: 10, is_up: false },
-            Stroke { start_price: 10.0, end_price: 30.0, start_bar: 10, end_bar: 20, is_up: true },  // up_seg1: 10→30, 空间20
+            Stroke { start_price: 10.0, end_price: 30.0, start_bar: 10, end_bar: 20, is_up: true },
             Stroke { start_price: 30.0, end_price: 15.0, start_bar: 20, end_bar: 30, is_up: false },
-            Stroke { start_price: 15.0, end_price: 50.0, start_bar: 30, end_bar: 40, is_up: true },  // up_seg2: 15→50, 空间35
+            Stroke { start_price: 15.0, end_price: 50.0, start_bar: 30, end_bar: 40, is_up: true },
         ];
         let segs_lower = vec![
             (0, 0, false), (1, 1, true),
@@ -1648,16 +1703,17 @@ mod tests {
         ];
         let lower_c2 = guidao::calc_seg_lower_band_case2(&segs_lower, &strokes_lower);
         assert_eq!(lower_c2.len(), 1, "lower Case2: expected 1 point");
-        assert_eq!(lower_c2[0].bar_index, 20, "bar should be up_seg1 end_bar=20");
-        assert!((lower_c2[0].value - 10.0).abs() < 0.001, "value should be up_seg1 low=10");
+        assert_eq!(lower_c2[0].bar_index, 30, "bar should be 倒一向上线段起始低点 bar=30");
+        assert!((lower_c2[0].value - 15.0).abs() < 0.001, "value should be 倒一向上线段起始低点=15");
 
-        // === 负面验证: 空间不足1.618 → 不扩张 ===
-        // 下降线段1: 50→30 (空间20), 下降线段2: 45→25 (空间20 < 20*1.618=32.36)
+        // === 负面验证: 空间不足1.618 **且** 不满足「优化2 放宽分支」→ 不扩张 ===
+        //   已不再构成"负面"；改为 45→35：空间 10 < 32.36，且低点 35 > 30 ⇒ 两条分支都不成立。
+        // 下降线段1: 50→30 (空间20), 下降线段2: 45→35 (空间10 < 20*1.618=32.36)
         let strokes_neg = vec![
             Stroke { start_price: 30.0, end_price: 50.0, start_bar: 0,  end_bar: 10, is_up: true },
             Stroke { start_price: 50.0, end_price: 30.0, start_bar: 10, end_bar: 20, is_up: false },
             Stroke { start_price: 30.0, end_price: 45.0, start_bar: 20, end_bar: 30, is_up: true },
-            Stroke { start_price: 45.0, end_price: 25.0, start_bar: 30, end_bar: 40, is_up: false },
+            Stroke { start_price: 45.0, end_price: 35.0, start_bar: 30, end_bar: 40, is_up: false },
         ];
         let segs_neg = vec![
             (0, 0, true),  (1, 1, false),
@@ -1964,13 +2020,13 @@ mod tests {
             (2, 2, false), (3, 3, true),
         ];
         let big_segs_upper = vec![
-            (0, 0, false), // high=strokes[0].start_price=50, low=strokes[0].end_price=30, bar=strokes[0].start_bar=0
-            (2, 2, false), // high=strokes[2].start_price=45, low=strokes[2].end_price=10, bar=strokes[2].start_bar=20
+            (0, 0, false),
+            (2, 2, false),
         ];
         let upper_c2 = guidao::calc_bigseg_upper_band_case2(&big_segs_upper, &segs_upper, &strokes_upper);
         assert_eq!(upper_c2.len(), 1, "upper Case2: expected 1 point");
-        assert_eq!(upper_c2[0].bar_index, 0, "bar should be strokes[0].start_bar=0");
-        assert!((upper_c2[0].value - 50.0).abs() < 0.001, "value should be first_high=50");
+        assert_eq!(upper_c2[0].bar_index, 20, "bar should be 倒一向下大段起点 bar=20");
+        assert!((upper_c2[0].value - 45.0).abs() < 0.001, "value should be 倒一向下大段起点高价=45");
 
         // === 下轨Case2: 上升大段1.618扩张 ===
         // 上升大段1: 10→30 (空间20), 上升大段2: 15→50 (空间35 >= 20*1.618=32.36) → 扩张且 10<15
@@ -1985,13 +2041,13 @@ mod tests {
             (2, 2, true),  (3, 3, false),
         ];
         let big_segs_lower = vec![
-            (0, 0, true), // high=strokes[0].end_price=30, low=strokes[0].start_price=10, bar=strokes[0].end_bar=10
-            (2, 2, true), // high=strokes[2].end_price=50, low=strokes[2].start_price=15, bar=strokes[2].end_bar=30
+            (0, 0, true),
+            (2, 2, true),
         ];
         let lower_c2 = guidao::calc_bigseg_lower_band_case2(&big_segs_lower, &segs_lower, &strokes_lower);
         assert_eq!(lower_c2.len(), 1, "lower Case2: expected 1 point");
-        assert_eq!(lower_c2[0].bar_index, 10, "bar should be strokes[0].end_bar=10");
-        assert!((lower_c2[0].value - 10.0).abs() < 0.001, "value should be first_low=10");
+        assert_eq!(lower_c2[0].bar_index, 20, "bar should be 倒一向上大段起始低点 bar=20");
+        assert!((lower_c2[0].value - 15.0).abs() < 0.001, "value should be 倒一向上大段起始低点=15");
 
         // === 负面验证: 空间不足1.618 → 不扩张 ===
         // 上升大段1: 10→30 (空间20), 上升大段2: 15→25 (空间10 < 20*1.618=32.36)
@@ -2006,8 +2062,8 @@ mod tests {
             (2, 2, true),  (3, 3, false),
         ];
         let big_segs_neg = vec![
-            (0, 0, true),  // space=20
-            (2, 2, true),  // space=10
+            (0, 0, true),
+            (2, 2, true),
         ];
         let neg_c2 = guidao::calc_bigseg_lower_band_case2(&big_segs_neg, &segs_neg, &strokes_neg);
         assert_eq!(neg_c2.len(), 0, "negative: space < 1.618 → no expansion");
