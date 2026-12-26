@@ -1,6 +1,6 @@
 # Chanlun Engine（缠论指标引擎）
 
-> **English:** Chanlun Engine is a Chanlun structure-recognition engine built as a reproducible, testable and extensible engineering implementation — not a literal translation of the original lessons. I have installed and tested the mainstream open-source Chanlun tools; if they had been good enough, I would not have written my own. Some stop at strokes, segments and stroke-level centers, with centers running together instead of being properly separated; some cannot even handle fractal inclusion correctly; some are too heavy for batch cloud monitoring. This engine does five-level recursion (fractals, strokes, segments, major segments, superior segments), channel lines derived from the "三被一破、三不破一、1.618、V反" features for trend tracking and trailing stops, centers and auto-marked trading points, with main-chart markers and buy-point screening at the recursive level in one package — fast enough for large-scale screening without losing accuracy. Ready-to-use DLL plugins for Tongdaxin (TDX, 64-bit) and MetaTrader 4 (32-bit). Fully open source under MIT; all computation runs locally.
+> **English:** Chanlun Engine is a Chanlun structure-recognition engine built as a reproducible, testable and extensible engineering implementation — not a literal translation of the original lessons. I have installed and tested the mainstream open-source Chanlun tools; if they had been good enough, I would not have written my own. Some stop at strokes, segments and stroke-level centers, with centers running together instead of being properly separated; some cannot even handle fractal inclusion correctly; some are too heavy for batch cloud monitoring. This engine does five-level recursion (fractals, strokes, segments, major segments, superior segments), channel lines derived from the "三被一破、三不破一、1.618、V反" features for trend tracking and trailing stops, centers and auto-marked trading points, with main-chart markers and buy-point screening at the recursive level in one package — fast enough for large-scale screening without losing accuracy. Ready-to-use DLL plugins for Tongdaxin (TDX, 64-bit) and MetaTrader 4 (32-bit). Fully open source under MIT; all computation runs locally. All source is MIT-licensed and can be modified, rebuilt and redistributed; the bundled 64-bit TDX and 32-bit MT4 DLLs are built from this repository with Rust 1.99.1, MSVC Build Tools 2022 and Windows SDK 10.0.26100, with only the `log` crate as a third-party dependency.
 
 **Chanlun Engine（缠论指标引擎）**：主图 + 选股一体 · 通达信（64 位）/ MT4（32 位）开箱适配 ·  全量开源。 五级递归结构 · 买卖点自动标注 + 递归本级买点选股。
 
@@ -115,6 +115,20 @@ rustup target add i686-pc-windows-msvc
 ```
 
 完整工具链清单（含 MSVC 工具集、Windows SDK、VC++ 运行库等版本号）见 **[工具与版本清单](docs/工具与版本清单.md)**。
+
+## 公开产物与工具链
+
+源码全部开放（MIT），可以自行修改、重新编译并分发。仓库 `dist/` 和发布包里的两个 DLL，也是用这套公开工具链从本仓库源码编译的：
+
+| 产物 | 位数 | Rust 编译目标 |
+|------|------|----------------|
+| 通达信 `slzs_chanlun.dll` | 64 位 | `x86_64-pc-windows-msvc` |
+| MT4 `slzs_chanlun_mt4.dll` | 32 位 | `i686-pc-windows-msvc` |
+
+- 编译器：Rust 1.99.1（rustc / cargo）；链接：Visual Studio Build Tools 2022（MSVC 14.44）+ Windows SDK 10.0.26100.0。
+- 第三方 crate 只有 `log 0.4.34`，由三个 `Cargo.lock` 锁定，依赖拉取后可离线编译。
+- 修改源码后按[构建与测试](#构建与测试)重编即可。当前发布 DLL 内嵌 rustc 提交号 `58cf8f9c3`，可对照 `rustc --version --verbose` 的 `commit-hash` 核对。
+- 使用时需安装 VC++ 2015–2022 运行库（通达信装 x64，MT4 装 x86）。完整版本与安装说明见[工具与版本清单](docs/工具与版本清单.md)。
 
 ## 构建与测试
 
