@@ -1,6 +1,6 @@
 # Chanlun Engine（缠论指标引擎）
 
-> **English:** Chanlun Engine is a Chanlun structure-recognition engine built as a reproducible, testable and extensible engineering implementation — not a literal translation of the original lessons. I have installed and tested the mainstream open-source Chanlun tools; if they had been good enough, I would not have written my own. Some stop at strokes, segments and stroke-level centers, with centers running together instead of being properly separated; some cannot even handle fractal inclusion correctly; some are too heavy for batch cloud monitoring. This engine does five-level recursion (fractals, strokes, segments, major segments, superior segments), channel lines derived from the "三被一破、三不破一、1.618、V反" features for trend tracking and trailing stops, centers and auto-marked trading points, with main-chart markers and buy-point screening at the recursive level in one package — fast enough for large-scale screening without losing accuracy. Ready-to-use DLL plugins for Tongdaxin (TDX, 64-bit) and MetaTrader 4 (32-bit). Fully open source under MIT; all computation runs locally. All source is MIT-licensed and can be modified, rebuilt and redistributed; the bundled 64-bit TDX and 32-bit MT4 DLLs are built from this repository with Rust 1.99.1, MSVC Build Tools 2022 and Windows SDK 10.0.26100, with only the `log` crate as a third-party dependency. I have also been through the frustration of having an idea I wanted to verify but not knowing where to start. I am releasing the source code and companion tools together so that those who come after me spend less time on code and the basic structures of Chanlun, and more on building and refining their strategies — the part that takes more time and matters more, because it can determine whether a trader survives.
+> **English:** Chanlun Engine is a Chanlun structure-recognition engine built as a reproducible, testable and extensible engineering implementation — not a literal translation of the original lessons. I have installed and tested the mainstream open-source Chanlun tools; if they had been good enough, I would not have written my own. Some stop at strokes, segments and stroke-level centers, with centers running together instead of being properly separated; some cannot even handle fractal inclusion correctly; some are too heavy for batch cloud monitoring. Of course, this is not a fault of earlier authors; it also reflects the limits of the programming languages and trading software available at the time. Reaching higher-level Chanlun buy/sell points through recursion usually starts at 20,000 K-lines; without making the most of every performance-critical path, it is difficult to screen signals promptly and accurately. This engine does five-level recursion (fractals, strokes, segments, major segments, superior segments), channel lines derived from the "三被一破、三不破一、1.618、V反" features for trend tracking and trailing stops, centers and auto-marked trading points, with main-chart markers and buy-point screening at the recursive level in one package — fast enough for large-scale screening without losing accuracy. Ready-to-use DLL plugins for Tongdaxin (TDX, 64-bit) and MetaTrader 4 (32-bit). Fully open source under MIT; all computation runs locally. All source is MIT-licensed and can be modified, rebuilt and redistributed; the bundled 64-bit TDX and 32-bit MT4 DLLs are built from this repository with Rust 1.99.1, MSVC Build Tools 2022 and Windows SDK 10.0.26100, with only the `log` crate as a third-party dependency. I have also been through the frustration of having an idea I wanted to verify but not knowing where to start. I am releasing the source code and companion tools together so that those who come after me spend less time on code and the basic structures of Chanlun, and more on building and refining their strategies — the part that takes more time and matters more, because it can determine whether a trader survives.
 
 **Chanlun Engine（缠论指标引擎）**：主图 + 选股一体 · 通达信（64 位）/ MT4（32 位）开箱适配 ·  全量开源。 五级递归结构 · 买卖点自动标注 + 递归本级买点选股。
 
@@ -57,7 +57,7 @@ Chanlun Engine（缠论指标引擎）是一套以缠论核心理论为基础、
 
 我自己也经历过有想法、想验证却无从下手的时候。把源码和配套工具一起放出来，是希望后来的人少在代码和缠论基础结构问题上耗时间，把精力留给策略的构建与优化——后者需要投入的时间更多，也更关键，关系到交易存亡。
 
-市面上主流的缠论开源实现我都装过、测过。要是够用，我也没必要自己写。要么只做到笔 + 线段 + 笔中枢，中枢不隔离切分、连成一片；要么分型包含关系都处理不明白；要么太笨重，挂不上云端大批量监控。我要的是榨干每个性能节点，仍要及时准确地筛出信号。
+市面上主流的缠论开源实现我都装过、测过。要是够用，我也没必要自己写。要么只做到笔 + 线段 + 笔中枢，中枢不隔离切分、连成一片；要么分型包含关系都处理不明白；要么太笨重，挂不上云端大批量监控。当然，这不能怪前辈们，也受当时的编程语言和行情软件条件限制。缠论递归到高级别买卖点，通常需要两万根 K 线起步；若不能榨干每个性能节点，就很难及时、准确地筛出信号。
 
 开源，是为了致敬缠师的思想格局。
 
@@ -175,7 +175,7 @@ powershell -File mt4_dll\verify_all.ps1
 3. 在图表上加载 `chanlun` 指标。
 
 > 注意：MT4 只支持 32 位 DLL；部署 DLL 前请先关闭 MT4 终端。
-> 由于买卖点由多级递归结构同构推出，请至少加载 **2500–5000 根**历史K线以保证完整计算。
+> 由于买卖点由多级递归结构同构推出，基础计算请至少加载 **2500–5000 根**历史K线；要递归出高级别买卖点，通常需要 **两万根 K 线起步**，请把「最大K线数」相应调大。
 
 ## 导出接口
 
