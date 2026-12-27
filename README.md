@@ -18,9 +18,7 @@
 
 **五级递归结构 + 三级轨道 + 大段中枢、买卖点**：分型 → 笔 → 线段 → 大段 → 高级段逐级递归。
 
-![全买卖点标注](docs/images/markers-full.png)
-
-![30分钟多头趋势](docs/images/trend-30m.png)
+![五级递归结构、三级轨道、中枢与买卖点示例](docs/images/structure-example.png)
 
 ## 项目简介
 
